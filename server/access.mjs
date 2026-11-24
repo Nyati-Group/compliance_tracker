@@ -40,8 +40,10 @@ export const scopeOfKey = (key) => { const i = String(key).lastIndexOf('__'); re
  * (company-wide records are shared; writing them still needs an unrestricted account).
  */
 export async function allowedScopes(db, user) {
+  // An unrestricted account (every account, with sign-in removed) sees and writes everything, so the
+  // company list below -- otherwise fetched on every single API call -- is never actually read; skip it.
+  if (!isRestricted(user)) return { all: true, ids: null, companies: null, projects: null };
   const companies = (await db.collection('companies').find({}, { projection: { _id: 1 } }).toArray()).map((c) => String(c._id));
-  if (!isRestricted(user)) return { all: true, ids: null, companies: new Set(companies), projects: null };
   const projects = new Set(user.project_ids.map(String));
   const ids = new Set([...projects, ...companies]);
   const q = { project_id: { $in: [...projects] } };

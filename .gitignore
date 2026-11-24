@@ -2,3 +2,15 @@
 node_modules/
 *.log
 client/dist
+
+# Local Claude Code config: launch.json ends up full of this machine's absolute temp paths,
+# and settings.local.json holds personal permission choices -- neither belongs in git.
+.claude/launch.json
+.claude/settings.local.json
+
+# Vercel CLI's local project link (can include pulled env values)
+.vercel
+
+# OS cruft
+.DS_Store
+Thumbs.db

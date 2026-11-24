@@ -77,12 +77,17 @@ try { await client.connect(); }
 catch (e) { console.error('MongoDB connection failed:', e.message); fatal('Could not connect to MongoDB. Check MONGODB_URI, and that Atlas Network Access allows this host (Vercel has no fixed IP: allow 0.0.0.0/0).'); }
 const db = client.db(MONGODB_DB);
 const users = db.collection('users');
-await db.collection('audit').createIndex({ key: 1, at: -1 });
-await db.collection('documents').createIndex({ key: 1, uploaded_at: -1 });
-await db.collection('notifications').createIndex({ at: -1 });
-await db.collection('ai_recommendations').createIndex({ scope_id: 1, status: 1 });
-await db.collection('health_snapshots').createIndex({ scope_id: 1, date: -1 });
-await db.collection('ai_analyses').createIndex({ project_id: 1, analysed_at: -1 });
+// Indexes only speed queries up; they don't need to exist before the first request, so this never
+// blocks start-up (critical on Vercel, where every cold start would otherwise wait on 6 round trips
+// to a free-tier Atlas cluster before the function can answer anything).
+Promise.all([
+  db.collection('audit').createIndex({ key: 1, at: -1 }),
+  db.collection('documents').createIndex({ key: 1, uploaded_at: -1 }),
+  db.collection('notifications').createIndex({ at: -1 }),
+  db.collection('ai_recommendations').createIndex({ scope_id: 1, status: 1 }),
+  db.collection('health_snapshots').createIndex({ scope_id: 1, date: -1 }),
+  db.collection('ai_analyses').createIndex({ project_id: 1, analysed_at: -1 })
+]).catch((e) => console.error('Index creation failed:', e.message));
 const bucket = new GridFSBucket(db, { bucketName: 'uploads' });
 console.log(`Connected to MongoDB database "${MONGODB_DB}"`);
 
@@ -343,7 +348,7 @@ app.put('/auth/users/:email', requireCap('manage_users'), async (req, res) => {
 /* ----------------------------- Ask AI chatbot ----------------------------- */
 const chatPrompt = fs.readFileSync(path.join(here, 'chat-prompt.txt'), 'utf8');
 const chatLogs = db.collection('chat_logs');
-await chatLogs.createIndex({ at: -1 });
+chatLogs.createIndex({ at: -1 }).catch((e) => console.error('chat_logs index failed:', e.message));
 initKnowledge(sharedDir, knowledgeDir, () => aiConfig()).catch((e) => console.error('Ask AI knowledge load failed:', e));
 
 const chatLimiter = rateLimit({
@@ -513,12 +518,15 @@ app.get('/api/projects/:id/compliance-health', withScopes, scopeGuard, async (re
     const id = req.params.id, shared = await loadShared(db), h = healthOf(shared, id);
     if (!h) return res.status(404).json({ error: 'Unknown project.' });
     // Keep stored recommendations and today's snapshot in step with the data the user is looking at.
-    if (!(await db.collection('ai_recommendations').findOne({ scope_id: id, source: 'rules', data_version: h.dataVersion }, { projection: { _id: 1 } }))) await syncRecs(db, h, buildRecommendations(h, {}));
-    const snap = await db.collection('health_snapshots').findOne({ _id: `${id}:${h.today}` }, { projection: { data_version: 1 } });
-    if (!snap || snap.data_version !== h.dataVersion) await saveSnapshot(db, h);
-    const prev = await previousSnapshot(db, id, h.today);
-    const attempt = await db.collection('ai_analyses').find({ project_id: id }).sort({ analysed_at: -1 }).limit(1).next();
-    const ok = await db.collection('ai_analyses').find({ project_id: id, status: 'ok' }).sort({ analysed_at: -1 }).limit(1).next();
+    // These touch independent collections (or independent rows), so run them together rather than one
+    // round trip at a time -- on a free-tier Atlas cluster that difference is most of this route's time.
+    const [, , prev, attempt, ok] = await Promise.all([
+      (async () => { if (!(await db.collection('ai_recommendations').findOne({ scope_id: id, source: 'rules', data_version: h.dataVersion }, { projection: { _id: 1 } }))) await syncRecs(db, h, buildRecommendations(h, {})); })(),
+      (async () => { const snap = await db.collection('health_snapshots').findOne({ _id: `${id}:${h.today}` }, { projection: { data_version: 1 } }); if (!snap || snap.data_version !== h.dataVersion) await saveSnapshot(db, h); })(),
+      previousSnapshot(db, id, h.today),
+      db.collection('ai_analyses').find({ project_id: id }).sort({ analysed_at: -1 }).limit(1).next(),
+      db.collection('ai_analyses').find({ project_id: id, status: 'ok' }).sort({ analysed_at: -1 }).limit(1).next()
+    ]);
     res.json({
       health: publicHealth(h), calculatedAt: new Date().toISOString(),
       previous: prev ? { score: prev.score, date: prev.date, category: prev.category } : null, change: prev && h.score != null ? h.score - prev.score : null,
@@ -539,8 +547,10 @@ app.get('/api/projects/:id/compliance-health/trend', withScopes, scopeGuard, asy
 app.get('/api/projects/:id/ai-analysis', withScopes, scopeGuard, async (req, res) => {
   try {
     const col = db.collection('ai_analyses'), id = req.params.id;
-    const attempt = await col.find({ project_id: id }).sort({ analysed_at: -1 }).limit(1).next();
-    const ok = await col.find({ project_id: id, status: 'ok' }).sort({ analysed_at: -1 }).limit(1).next();
+    const [attempt, ok] = await Promise.all([
+      col.find({ project_id: id }).sort({ analysed_at: -1 }).limit(1).next(),
+      col.find({ project_id: id, status: 'ok' }).sort({ analysed_at: -1 }).limit(1).next()
+    ]);
     const strip = (a) => a && (({ _id, ...r }) => r)(a);
     res.json({ aiConfigured: !!aiConfig(), latest: strip(ok), lastAttempt: attempt ? { status: attempt.status, at: attempt.analysed_at, error: attempt.error || null } : null });
   } catch (e) { console.error(e); res.status(500).json({ error: 'server error' }); }
@@ -990,8 +1000,12 @@ app.use((err, req, res, next) => {
 });
 
 if (process.env.VERCEL) {
-  // Serverless: no persistent process to run deferred/interval work, so do the one-time setup now.
-  await runCarryForward();
+  // Serverless: no persistent process to run deferred/interval work. Kick it off now, but don't await it —
+  // on a free-tier Atlas cluster this one-time catch-up can take a while (a DB round trip per candidate
+  // record), and every cold start would otherwise sit there before the function could answer anything.
+  // It's safe to repeat (already-carried documents are skipped), so a cold start that gets frozen mid-way
+  // just finishes the rest on a later invocation.
+  runCarryForward();
 } else {
   const server = app.listen(PORT, () => console.log(`Compliance Tracker running on port ${PORT}${PROD ? ' (production)' : ''}`));
 
