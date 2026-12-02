@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { generate, decide, loadWorld, Core } from './generate.mjs';
 import { readDecisions, decisionsChanged } from './decisions.mjs';
-import { CAPS, ROLE_INFO, ROLES, capsOf, hasCap, isRestricted, scopeOfKey, allowedScopes, canSee, canWriteScope } from './access.mjs';
+import { CAPS, ROLE_INFO, ROLES, roleLabel, capsOf, hasCap, isRestricted, scopeOfKey, allowedScopes, canSee, canWriteScope } from './access.mjs';
 import { completionGate, gateMessage, newlyReady } from './gate.mjs';
 import { carryForward, carryAllExisting, mirrorStatus } from './docflow.mjs';
 import { notify, runReminders, getSettings, DEFAULT_SETTINGS } from './notify.mjs';
@@ -65,7 +65,8 @@ const WRITE_CAPS = {
 };
 const MAX_UPLOAD = 15 * 1024 * 1024;
 const UPLOAD_EXT = new Set(['.pdf', '.doc', '.docx']);
-const SESSION_MS = 12 * 60 * 60 * 1000;
+// Sessions end after this long without activity (each request extends it). SESSION_IDLE_MINUTES overrides the default.
+const SESSION_MS = Math.max(5, parseInt(process.env.SESSION_IDLE_MINUTES, 10) || 30) * 60 * 1000;
 const MIN_PASSWORD = 10;
 
 /* ----------------------------- database ----------------------------- */
@@ -151,7 +152,7 @@ function clean(v, depth = 0) {
 const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && !/[\0$\/\\]/.test(id) && !id.startsWith('$');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const publicUser = (u) => ({
-  email: u._id, name: u.name, role: u.role, role_label: (ROLE_INFO[u.role] || ROLE_INFO.readonly).label, caps: capsOf(u.role),
+  email: u._id, name: u.name, role: u.role, role_label: roleLabel(u.role), caps: capsOf(u.role),
   active: u.active !== false, project_ids: Array.isArray(u.project_ids) ? u.project_ids : null
 });
 
@@ -226,16 +227,27 @@ app.post('/auth/logout', (req, res) => {
   res.json({ ok: true });
 });
 
-// Sign-in is switched off: every visitor uses the dashboard as this built-in administrator,
-// so anyone who can open the site can see and change everything.
-const OPEN_USER = Object.freeze({ _id: 'admin@local', name: 'Administrator', role: 'admin', active: true, tv: 0 });
-app.use((req, res, next) => { req.user = OPEN_USER; next(); });
+// Load the signed-in user on every request so role changes and disabling take effect immediately.
+app.use(async (req, res, next) => {
+  try {
+    const t = readToken(getCookie(req, 'sid'));
+    if (t) {
+      const u = await users.findOne({ _id: t.e });
+      if (u && u.active !== false && (u.tv || 0) === t.v) {
+        req.user = u;
+        // Sliding idle timeout: renew the session (at most once a minute) while the user is active.
+        if (t.x - Date.now() < SESSION_MS - 60000) res.cookie('sid', makeToken(u), cookieOpts);
+      }
+    }
+    next();
+  } catch (e) { next(e); }
+});
 
 // Public: the login page, the logo and the built scripts/styles (content-hashed, so cached for good).
 const noCache = { 'Cache-Control': 'no-cache' };
 app.use(serveStatic(imagesDir, { prefix: '/images' }));
 app.use(serveStatic(path.join(clientDir, 'assets'), { prefix: '/assets', headers: () => ({ 'Cache-Control': 'public, max-age=31536000, immutable' }) }));
-app.get('/login.html', (req, res) => res.redirect('/')); // no sign-in page any more
+app.get('/login.html', (req, res) => res.sendFile(path.join(clientDir, 'login.html'), noCache));
 
 // Public, but guarded by a shared secret instead of a session: the daily reminder/health/regulatory
 // run, for a scheduler with no session of its own (e.g. Vercel Cron — see vercel.json). `cronDailyDeps.run`
@@ -262,10 +274,12 @@ const requireCap = (cap) => (req, res, next) =>
   hasCap(req.user, cap) ? next() : res.status(403).json({ error: 'not allowed for your role' });
 const requireRole = (...roles) => (req, res, next) =>
   roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'not allowed for your role' });
+// The AI project health and risk analysis is for Admins, Compliance Managers and Approvers only.
+const aiRoles = requireRole('admin', 'head', 'approver');
 // Loads the user's project access once per request.
 const withScopes = async (req, res, next) => { try { req.allowed = await allowedScopes(db, req.user); next(); } catch (e) { next(e); } };
 
-app.get('/auth/me', (req, res) => res.json(publicUser(req.user)));
+app.get('/auth/me', (req, res) => res.json({ ...publicUser(req.user), idle_minutes: SESSION_MS / 60000 }));
 app.get('/auth/roles', (req, res) => res.json({
   roles: ROLES.map((r) => ({ key: r, label: ROLE_INFO[r].label, description: ROLE_INFO[r].description, caps: ROLE_INFO[r].caps })),
   caps: CAPS
@@ -544,7 +558,7 @@ app.get('/api/projects/:id/compliance-health/trend', withScopes, scopeGuard, asy
   } catch (e) { console.error(e); res.status(500).json({ error: 'Could not load the trend.' }); }
 });
 
-app.get('/api/projects/:id/ai-analysis', withScopes, scopeGuard, async (req, res) => {
+app.get('/api/projects/:id/ai-analysis', aiRoles, withScopes, scopeGuard, async (req, res) => {
   try {
     const col = db.collection('ai_analyses'), id = req.params.id;
     const [attempt, ok] = await Promise.all([
@@ -556,7 +570,7 @@ app.get('/api/projects/:id/ai-analysis', withScopes, scopeGuard, async (req, res
   } catch (e) { console.error(e); res.status(500).json({ error: 'server error' }); }
 });
 
-app.post('/api/projects/:id/ai-analysis/refresh', requireCap('edit_tracking'), withScopes, scopeGuard, async (req, res) => {
+app.post('/api/projects/:id/ai-analysis/refresh', aiRoles, requireCap('edit_tracking'), withScopes, scopeGuard, async (req, res) => {
   try {
     const out = await analyse(db, req.params.id, req.user, aiConfig(), { force: !!req.body?.force });
     const { health, analysis, ...rest } = out; const { _id, ...a } = analysis || {};

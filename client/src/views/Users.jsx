@@ -6,14 +6,14 @@ import { api } from '../lib/api.js';
 import { PROJECT_CATS } from '../lib/constants.js';
 import { projectsIn } from '../lib/records.js';
 
-const FULL_ACCESS = ['admin', 'company_admin'];
+const FULL_ACCESS = ['admin'];
 const accessText = (u) => (FULL_ACCESS.includes(u.role) || !u.project_ids ? 'All projects' : `${u.project_ids.length} project${u.project_ids.length === 1 ? '' : 's'}`);
 
 export default function Users() {
   const S = useStore();
   const ui = useUi();
   const [users, err, reload] = useRemote('/auth/users');
-  const [nu, setNu] = useState({ name: '', email: '', role: 'readonly', password: '' });
+  const [nu, setNu] = useState({ name: '', email: '', role: 'owner', password: '' });
   if (!users) return <Empty>{err || 'Loading users…'}</Empty>;
   const roles = S.roles || [];
   const roleLabel = (key) => (roles.find((r) => r.key === key) || {}).label || key;
@@ -27,7 +27,7 @@ export default function Users() {
     try { await api('PUT', '/auth/users/' + encodeURIComponent(email), { password: pw }); ui.toast('Password reset. They are signed out everywhere.'); } catch (e) { ui.toast(e.message); }
   };
   const add = async () => {
-    try { await api('POST', '/auth/users', nu); ui.toast('User added.'); setNu({ name: '', email: '', role: 'readonly', password: '' }); reload(); }
+    try { await api('POST', '/auth/users', nu); ui.toast('User added.'); setNu({ name: '', email: '', role: 'owner', password: '' }); reload(); }
     catch (e) { ui.toast(e.message); }
   };
   const roleOpts = roles.map((r) => <option key={r.key} value={r.key}>{r.label}</option>);

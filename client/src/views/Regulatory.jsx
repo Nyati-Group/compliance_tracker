@@ -9,7 +9,7 @@ import { APP_CLS, LIVE_APP, OPEN_STAGES_RU, PRI_CLS, RU_APPLICABILITY, RU_STAGE_
 
 const ExtLink = ({ href, children }) => (safeUrl(href) ? <a href={href} target="_blank" rel="noopener noreferrer">{children} ↗</a> : null);
 const effStatus = (i) => (i.decision && i.decision.status) || i.system_status;
-const isRestrictedUi = (me) => !!(me && !['admin', 'company_admin'].includes(me.role) && Array.isArray(me.project_ids));
+const isRestrictedUi = (me) => !!(me && me.role !== 'admin' && Array.isArray(me.project_ids));
 // Newest first: by published date when known, otherwise by the day the server found it.
 const sortKey = (r) => (r.publication_date || (r.detected_at || '').slice(0, 10) || '') + '|' + (r.detected_at || '');
 const NO_FILTERS = { q: '', authority: '', company: '', project: '', category: '', priority: '', applic: '', review: '', read: '', pubFrom: '', pubTo: '', effFrom: '', effTo: '', irrelevant: true };

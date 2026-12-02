@@ -11,6 +11,8 @@ import RecordDrawer from '../components/RecordDrawer.jsx';
 import { NoContext } from './Stages.jsx';
 import { openSetup } from './Setup.jsx';
 
+// Roles that see the AI project health and risk analysis (the server enforces the same list).
+export const AI_ROLES = ['admin', 'head', 'approver'];
 const LvlChip = ({ l }) => <Chip cls={LEVEL_CLS[l]}>{LEVEL_TXT[l] || l}</Chip>;
 const PrioChip = ({ p }) => <Chip cls={PRIO_CLS[p]}>{PRIO_TXT[p] || p}</Chip>;
 const isLive = (r) => LIVE_REC.includes(r.status);
@@ -26,16 +28,16 @@ function dataSig(S) {
   return [Object.keys(S.tracking).length, last, Object.keys(S.applic).length, docs, Object.keys(S.risk || {}).length].join(':');
 }
 
-export default function Dashboard() {
+/** Loads the compliance intelligence (score, risks, actions, AI analysis, trend) for the selected view. Shared by the
+ *  Dashboard and Stages tabs. */
+export function useIntel() {
   const S = useStore();
-  const ui = useUi();
   const key = S.dashPortfolio ? 'portfolio' : (S.ctx.projectId || S.ctx.companyId || null);
   const [I, setI] = useState(cache);
   const [range, setRange] = useSticky('dash.trend', { days: 30, from: '', to: '' });
   const keyRef = useRef(key); keyRef.current = key;
   const sig = dataSig(S);
 
-  /** Load (or refresh) everything the dashboard needs for the selected view. */
   const load = useCallback(async (k, quiet, r = range) => {
     if (!k) return;
     if (!quiet) setI((p) => ({ ...p, key: k, error: null }));
@@ -45,7 +47,7 @@ export default function Dashboard() {
       else {
         const base = '/api/projects/' + encodeURIComponent(k);
         const tq = r.from || r.to ? `from=${r.from || ''}&to=${r.to || ''}` : `days=${r.days}`;
-        const [data, recs, analysis, trend] = await Promise.all([api('GET', base + '/compliance-health'), api('GET', base + '/ai-recommendations?status=all'), api('GET', base + '/ai-analysis'), api('GET', base + '/compliance-health/trend?' + tq)]);
+        const [data, recs, analysis, trend] = await Promise.all([api('GET', base + '/compliance-health'), api('GET', base + '/ai-recommendations?status=all'), (AI_ROLES.includes(S.me.role) ? api('GET', base + '/ai-analysis') : Promise.resolve(null)), api('GET', base + '/compliance-health/trend?' + tq)]);
         Object.assign(next, { data, recs, analysis, trend });
       }
     } catch (e) { next.error = e.message || 'Could not load the project intelligence.'; }
@@ -53,49 +55,172 @@ export default function Dashboard() {
     cache = next; setI(next);
   }, [range, sig]);
 
-  useEffect(() => { if (key && cache.key !== key) load(key, false); }, [key]); 
+  useEffect(() => {
+    if (!key) return;
+    const have = cache.key === key && (key === 'portfolio' ? cache.portfolio : cache.data);
+    if (!have) load(key, false); else setI(cache);
+  }, [key]);
   useEffect(() => {                                       // data changed: refresh quietly
     if (!key || cache.key !== key || cache.sig === sig) return undefined;
     const t = setTimeout(() => load(key, true), 1800);
     return () => clearTimeout(t);
-  }, [sig, key]); 
+  }, [sig, key]);
 
-  const pick = (value) => { if (value === 'portfolio') S.setDashPortfolio(true); else { S.setDashPortfolio(false); S.setCtx(value); } };
-  const [openFolds, setOpenFolds] = useSticky('dash.folds', () => new Set());
-  const fold = (k, defaultOpen = false) => ({
+  const ready = !!(I.data && I.key === key && I.data.health.scope.id === key);
+  return { I, key, load, ready, range, setRange: (r) => { setRange(r); load(key, true, r); } };
+}
+
+/** Remembers which folds are open, per screen. */
+export function useFolds(prefix) {
+  const [openFolds, setOpenFolds] = useSticky(prefix + '.folds', () => new Set());
+  return (k, defaultOpen = false) => ({
     open: openFolds.has(k) || (defaultOpen && !openFolds.has(k + ':closed')),
     onToggle: (o) => setOpenFolds((prev) => { const n = new Set(prev); if (o) { n.add(k); n.delete(k + ':closed'); } else { n.delete(k); n.add(k + ':closed'); } return n; })
   });
+}
 
-  if (!S.cat) return null;
+/** The "View" picker: portfolio, company-wide, or one project. */
+export function IntelHead({ title, sub, portfolio = true }) {
+  const S = useStore();
   const co = Object.keys(S.companies)[0];
-  const head = (
+  const pick = (value) => { if (value === 'portfolio') S.setDashPortfolio(true); else { S.setDashPortfolio(false); S.setCtx(value); } };
+  return (
     <div className="intel-top">
-      <div><div className="section-title" style={{ margin: '0 0 4px' }}>Compliance intelligence</div><div className="muted" style={{ fontSize: 12.5 }}>Pick a view. Everything below updates for it.</div></div>
+      <div><div className="section-title" style={{ margin: '0 0 4px' }}>{title}</div><div className="muted" style={{ fontSize: 12.5 }}>{sub}</div></div>
       <label className="intel-sel"><span>View</span>
-        <select value={S.dashPortfolio ? 'portfolio' : ctxValue(S.ctx)} onChange={(e) => pick(e.target.value)}>
-          <option value="portfolio">All projects (portfolio)</option>
+        <select value={S.dashPortfolio && portfolio ? 'portfolio' : ctxValue(S.ctx)} onChange={(e) => pick(e.target.value)}>
+          {portfolio && <option value="portfolio">All projects (portfolio)</option>}
           {co && <option value={'c:' + co}>Company-wide · {S.companies[co].name}</option>}
           {PROJECT_CATS.map(([cat, label]) => { const ids = projectsIn(S, cat); return ids.length ? <optgroup key={cat} label={label}>{ids.map((id) => <option key={id} value={'p:' + id}>{S.projects[id].name}</option>)}</optgroup> : null; })}
         </select></label>
     </div>
   );
-  const loading = (txt) => <div className="card intel-card" style={{ textAlign: 'center', padding: 36, color: 'var(--text-muted)' }}><Spinner /> {txt}</div>;
+}
+export const IntelLoading = ({ txt }) => <div className="card intel-card" style={{ textAlign: 'center', padding: 36, color: 'var(--text-muted)' }}><Spinner /> {txt}</div>;
 
-  if (S.dashPortfolio) {
-    return <>{head}{I.error && I.key === 'portfolio' ? <div className="banner bad">{I.error}</div> : !I.portfolio || I.key !== 'portfolio' ? loading('Calculating the portfolio…') : <Portfolio p={I.portfolio} pick={pick} />}</>;
-  }
-  if (!S.ctx.projectId && !S.ctx.companyId) return <>{head}<NoContext /></>;
-  let intel;
-  if (I.error && I.key === key) intel = <div className="banner bad">{I.error} <button className="btn sm" type="button" onClick={() => load(key, false)}>Try again</button></div>;
-  else if (!I.data || I.key !== key || I.data.health.scope.id !== key) intel = loading('Calculating compliance health…');
-  else intel = <Intel I={I} reload={() => load(key, true)} range={range} setRange={(r) => { setRange(r); load(key, true, r); }} fold={fold} />;
+const csvCell = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+export const toCsv = (head, rows) => [head.map(csvCell).join(',')].concat(rows.map((r) => r.map(csvCell).join(','))).join('\r\n');
+
+/** The records behind a number on the dashboard; click one to open it. */
+export function RecordListModal({ title, sub, rows }) {
+  const ui = useUi();
+  const [q, setQ] = useState('');
+  const ql = q.toLowerCase();
+  const shown = rows.filter((i) => !ql || [i.item.compliance_id, i.item.brief_description, i.item.owner, i.item.department, i.scopeShort].join(' ').toLowerCase().includes(ql));
+  const exportCsv = () => download(title.replace(/[^a-z0-9]+/gi, '-') + '.csv',
+    toCsv(['ID', 'Description', 'Applies to', 'Department', 'Owner', 'Approver', 'Status', 'Next due'], shown.map((i) => [i.item.compliance_id, i.item.brief_description, i.scopeLabel, i.item.department, i.item.owner, i.item.approver, i.status, i.tr.next_due_date || ''])), 'text/csv;charset=utf-8');
   return (
     <>
-      {head}{intel}
-      <Fold className="fold intel-fold" style={{ marginTop: 18 }} title="Detailed numbers" aside={<span className="muted" style={{ fontSize: 12 }}>status breakdown, stages, departments</span>} {...fold('detail')}>
-        <DashboardDetail open={(k) => ui.openModal(<RecordDrawer refKey={k} />)} />
+      <ModalHead kicker={rows.length + ' record' + (rows.length === 1 ? '' : 's')} title={title} sub={sub} />
+      <div className="modal-body">
+        <div className="filters" style={{ marginBottom: 10 }}><input type="text" placeholder="Search ID, description, owner…" value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1, minWidth: 180 }} />
+          <button className="btn sm" type="button" onClick={exportCsv} disabled={!shown.length}>Export CSV</button></div>
+        <WorkList rows={shown} open={(k) => ui.openModal(<RecordDrawer refKey={k} />)} empty="Nothing here." />
+      </div>
+    </>
+  );
+}
+
+/** Rows of records with due date and status; each opens the record. */
+function WorkList({ rows, open, empty }) {
+  if (!rows.length) return <Empty style={{ padding: 20 }}>{empty}</Empty>;
+  return (
+    <>
+      <div className="work-list">{rows.map((i) => {
+        const sd = STATUS_DEFS[i.status] || STATUS_DEFS['Not Started'];
+        const d = i.tr.next_due_date ? daysUntil(i.tr.next_due_date) : null;
+        const own = i.item.owner && !/^unassigned$/i.test(i.item.owner) ? 'Owner: ' + i.item.owner : 'Owner not assigned';
+        return (
+          <button key={i.key} type="button" className="work-row" onClick={() => open(i.key)}>
+            <span className="mono wr-id">{i.item.compliance_id}</span>
+            <span className="wr-desc"><span className="wr-d1">{i.item.brief_description}</span><span className="wr-d2">{[i.scopeShort, i.item.department, own].filter(Boolean).join(' · ')}</span></span>
+            <span className="wr-due">{d == null ? <span className="muted">No date</span> : d < 0 ? <span style={{ color: 'var(--bad)' }}>{-d}d overdue</span> : d === 0 ? <span style={{ color: 'var(--warn)' }}>Due today</span> : fmtDate(i.tr.next_due_date)}</span>
+            <span className="wr-st"><Chip cls={sd.cls}>{i.status}</Chip></span>
+          </button>
+        );
+      })}</div>
+    </>
+  );
+}
+
+export default function Dashboard() {
+  const S = useStore();
+  const ui = useUi();
+  const { I, key, load, ready } = useIntel();
+  const fold = useFolds('dash');
+  if (!S.cat) return null;
+  const head = <IntelHead title="Dashboard" sub="Compliance health for the selected view. Click any number to see the records behind it." />;
+  const pick = (value) => { if (value === 'portfolio') S.setDashPortfolio(true); else { S.setDashPortfolio(false); S.setCtx(value); } };
+
+  if (S.dashPortfolio) {
+    return <>{head}{I.error && I.key === 'portfolio' ? <div className="banner bad">{I.error}</div> : !I.portfolio || I.key !== 'portfolio' ? <IntelLoading txt="Calculating the portfolio…" /> : <Portfolio p={I.portfolio} pick={pick} />}</>;
+  }
+  if (!S.ctx.projectId && !S.ctx.companyId) return <>{head}<NoContext /></>;
+  const open = (k) => ui.openModal(<RecordDrawer refKey={k} />);
+  return (
+    <>
+      {head}
+      {I.error && I.key === key ? <div className="banner bad">{I.error} <button className="btn sm" type="button" onClick={() => load(key, false)}>Try again</button></div>
+        : ready ? <Intel I={I} reload={() => load(key, true)} open={open} fold={fold} /> : <IntelLoading txt="Calculating compliance health…" />}
+      <Fold className="fold intel-fold" style={{ marginTop: 18 }} title="Detailed numbers" aside={<span className="muted" style={{ fontSize: 12 }}>status breakdown, stages, departments</span>} {...fold('detail', true)}>
+        <DashboardDetail />
       </Fold>
+    </>
+  );
+}
+
+function Intel({ I, reload, open, fold }) {
+  const ui = useUi();
+  const S = useStore();
+  const seesAi = AI_ROLES.includes(S.me.role);   // not shown to Compliance Owners
+  const h = I.data.health;
+  const riskKey = (cid) => { const r = h.included.find((x) => x.cid === cid); return r ? r.key : cid; };
+  return (
+    <>
+      <ProjectInfo h={h} />
+      <HealthTiles h={h} />
+      {seesAi && <>
+        <AiCard I={I} reload={reload} open={open} riskKey={riskKey} />
+        <div className="intel-actions"><button className="btn" type="button" onClick={() => ui.openModal(<ReportModal I={I} />)}>Generate AI Project Health Report</button></div>
+        <Risks h={h} recs={I.recs} open={open} fold={fold} />
+        <Actions recs={I.recs} reload={reload} open={open} fold={fold} />
+      </>}
+    </>
+  );
+}
+
+/* ---------- headline numbers (each opens the records behind it) ---------- */
+function HealthTiles({ h }) {
+  const S = useStore();
+  const col = BAND_COLOR[h.category] || 'var(--text)';
+  return (
+    <div className="card intel-card">
+      <div className="dash-score"><span className="score-pill" style={{ background: col }}>{h.score == null ? '—' : h.score}</span> <b style={{ color: col }}>{h.category}</b>
+        <span className="muted" style={{ fontSize: 12.5 }}> · compliance health · full breakdown in <ActionLink onClick={() => S.setView('stages')}>Stages</ActionLink></span></div>
+      <TileGrid h={h} />
+    </div>
+  );
+}
+function TileGrid({ h }) {
+  const S = useStore();
+  const ui = useUi();
+  const c = h.counts;
+  const byKeys = (keys) => { const set = new Set(keys); return S.inst.filter((i) => set.has(i.key)); };
+  const live = S.inst.filter((i) => i.state === 'active' && i.status !== 'Not Applicable');
+  const list = (title, rows, sub) => ui.openModal(<RecordListModal title={title} rows={rows} sub={sub} />);
+  const due = (n) => live.filter((i) => { if (i.status === 'Compliant / Completed' || i.status === 'On Hold' || !i.tr.next_due_date) return false; const d = daysUntil(i.tr.next_due_date); return d != null && d >= 0 && d <= n; });
+  const tile = (n, label, color, rows, sub) => <button type="button" className="h-tile clickable" key={label} onClick={() => list(label, rows, sub)} title="Click to see these records"><b style={color ? { color } : undefined}>{n}</b><span>{label}</span></button>;
+  return (
+    <>
+      <div className="h-tiles">
+        {tile(c.critical, 'Critical issues', 'var(--bad)', byKeys(h.cards.filter((x) => x.level === 'critical').map((x) => x.key)), 'Records with a critical risk detected')}
+        {tile(c.high, 'High-risk issues', 'var(--warn)', byKeys(h.cards.filter((x) => x.level === 'high').map((x) => x.key)), 'Records with a high risk detected')}
+        {tile(c.overdue, 'Overdue', 'var(--bad)', live.filter((i) => i.status === 'Overdue'))}
+        {tile(c.completed, 'Completed', 'var(--ok)', live.filter((i) => i.status === 'Compliant / Completed'))}
+        {tile(c.pending, 'Pending', null, live.filter((i) => !['Compliant / Completed', 'Overdue'].includes(i.status)))}
+        {tile(c.blocked, 'Blocked', 'var(--hold)', live.filter((i) => i.blocked), 'Waiting for an earlier record to be completed')}
+      </div>
+      <div className="h-dead"><b>Deadlines:</b> {DEADLINE_BUCKETS.map(([k, l]) => <span key={k}><button type="button" className="chip-btn" onClick={() => list('Due within ' + l, due(parseInt(l, 10)))}><Chip cls={h.buckets[k] ? 'warn' : ''}>{h.buckets[k]} in {l}</Chip></button> </span>)}</div>
     </>
   );
 }
@@ -133,7 +258,7 @@ function Portfolio({ p, pick }) {
 }
 
 /* ---------- one project / company ---------- */
-function autoSummary(d, recs) {
+export function autoSummary(d, recs) {
   const h = d.health, c = h.counts;
   if (h.score == null) return [['Insufficient information for reliable analysis.', 'No applicable compliance records are available for this view yet, so no health score can be calculated. Complete the project set-up so applicability can be decided.']];
   const top = h.cards[0], cs = h.currentStage;
@@ -149,31 +274,7 @@ function autoSummary(d, recs) {
   ];
 }
 
-function Intel({ I, reload, range, setRange, fold }) {
-  const S = useStore();
-  const ui = useUi();
-  const d = I.data, h = d.health;
-  const open = (k) => ui.openModal(<RecordDrawer refKey={k} />);
-  const riskKey = (cid) => { const r = h.included.find((x) => x.cid === cid); return r ? r.key : cid; };
-  return (
-    <>
-      <ProjectInfo h={h} />
-      <Health d={d} />
-      <AiCard I={I} reload={reload} open={open} riskKey={riskKey} />
-      <div className="intel-actions"><button className="btn" type="button" onClick={() => ui.openModal(<ReportModal I={I} />)}>
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
-        Generate AI Project Health Report
-      </button></div>
-      <Risks h={h} recs={I.recs} open={open} fold={fold} />
-      <Actions recs={I.recs} reload={reload} open={open} fold={fold} />
-      <StageReadiness h={h} open={open} fold={fold} />
-      <DocHealth h={h} open={open} fold={fold} />
-      <Trend trend={I.trend} range={range} setRange={setRange} fold={fold} />
-    </>
-  );
-}
-
-function ProjectInfo({ h }) {
+export function ProjectInfo({ h }) {
   const S = useStore();
   const ui = useUi();
   const s = h.scope;
@@ -201,7 +302,7 @@ function Gauge({ score, cat }) {
   );
 }
 
-function Health({ d }) {
+export function Health({ d }) {
   const S = useStore();
   const ui = useUi();
   const h = d.health, c = h.counts, col = BAND_COLOR[h.category] || 'var(--text)', ch = d.change;
@@ -219,15 +320,7 @@ function Health({ d }) {
           <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={calc}>How is this calculated?</button>
         </div>
       </div>
-      <div className="h-tiles">
-        <div className="h-tile"><b style={{ color: 'var(--bad)' }}>{c.critical}</b><span>Critical issues</span></div>
-        <div className="h-tile"><b style={{ color: 'var(--warn)' }}>{c.high}</b><span>High-risk issues</span></div>
-        <div className="h-tile"><b style={{ color: 'var(--bad)' }}>{c.overdue}</b><span>Overdue</span></div>
-        <div className="h-tile"><b style={{ color: 'var(--ok)' }}>{c.completed}</b><span>Completed</span></div>
-        <div className="h-tile"><b>{c.pending}</b><span>Pending</span></div>
-        <div className="h-tile"><b style={{ color: 'var(--hold)' }}>{c.blocked}</b><span>Blocked</span></div>
-      </div>
-      <div className="h-dead"><b>Deadlines:</b> {DEADLINE_BUCKETS.map(([k, l]) => <span key={k}><Chip cls={h.buckets[k] ? 'warn' : ''}>{h.buckets[k]} in {l}</Chip> </span>)}</div>
+      <TileGrid h={h} />
       {h.scoreNote && <div className="readonly-note" style={{ marginTop: 10 }}>{h.scoreNote}</div>}
       {c.unclassifiedRisk > 0 && <div className="banner hold" style={{ marginTop: 10 }}><b>Risk classification pending validation</b> for {h.included.filter((r) => !r.classified).length} of {h.included.length} applicable records. They are scored at the “{h.settingsUsed.unclassified_level}” weight and are not counted as critical or high risks.{' '}
         {S.can('decide_applicability') ? <><ActionLink onClick={() => S.setView('settings')}>Review the suggested classifications</ActionLink>.</> : 'Ask a Compliance Manager to classify them.'}</div>}
@@ -235,7 +328,7 @@ function Health({ d }) {
   );
 }
 
-function AiCard({ I, reload, open, riskKey }) {
+export function AiCard({ I, reload, open, riskKey }) {
   const S = useStore();
   const [analyzing, setAnalyzing] = useState(false);
   const [msg, setMsg] = useState(null);
@@ -281,7 +374,7 @@ function AiCard({ I, reload, open, riskKey }) {
 }
 
 const RISK_TABS = ['critical', 'high', 'medium', 'low', 'pending'];
-function Risks({ h, recs, open, fold }) {
+export function Risks({ h, recs, open, fold }) {
   const [tab, setTab] = useSticky('dash.riskTab', 'critical');
   const [more, setMore] = useState(false);
   const cards = h.cards;
@@ -315,7 +408,7 @@ function Risks({ h, recs, open, fold }) {
 }
 
 /* ---------- recommended actions (action center) ---------- */
-function Actions({ recs, reload, open, fold }) {
+export function Actions({ recs, reload, open, fold }) {
   const S = useStore();
   const ui = useUi();
   const [f, setF] = useSticky('dash.recFilter', { status: 'active', priority: '', category: '' });
@@ -421,7 +514,7 @@ function RecDialog({ rec, mode, act }) {
 
 /* ---------- stage readiness ---------- */
 const STAGE_CLS = { Completed: 'ok', 'Ready': 'ok', 'Ready with Attention': 'warn', 'In Progress': 'warn', Blocked: 'bad', 'Not Started': '', 'Not Applicable': '' };
-function StageReadiness({ h, open, fold }) {
+export function StageReadiness({ h, open, fold }) {
   const st = h.stages.filter((s) => s.id !== 'S0' && s.status !== 'Not Applicable');
   const cur = h.currentStage, nxt = h.nextStage, short = (n) => n.replace(/ – .*/, '');
   return (
@@ -447,7 +540,7 @@ function StageReadiness({ h, open, fold }) {
 }
 
 /* ---------- documents ---------- */
-function DocHealth({ h, open, fold }) {
+export function DocHealth({ h, open, fold }) {
   const [more, setMore] = useState(false);
   const x = h.documents, issues = x.issues, shown = more ? issues : issues.slice(0, 12);
   const tile = (n, l, c) => <div className="h-tile" key={l}><b style={c ? { color: c } : undefined}>{n}</b><span>{l}</span></div>;
@@ -486,7 +579,7 @@ function LineChart({ points, series, min: minIn, max: maxIn }) {
     </svg>
   );
 }
-function Trend({ trend, range, setRange, fold }) {
+export function Trend({ trend, range, setRange, fold }) {
   const { toast } = useUi();
   const [from, setFrom] = useState(range.from), [to, setTo] = useState(range.to);
   const pts = (trend && trend.points) || [];
@@ -551,13 +644,13 @@ function CalcModal({ d }) {
 }
 
 /* ---------- report ---------- */
-const REPORT_CSS = 'body{font-family:Arial,Helvetica,sans-serif;color:#192230;margin:24px;font-size:12px;line-height:1.45}h1{font-size:20px;margin:0 0 2px}h2{font-size:14px;margin:20px 0 6px;border-bottom:1px solid #ccd3da;padding-bottom:3px}.sub{color:#5b6676;margin:0 0 10px}table{border-collapse:collapse;width:100%;margin:6px 0}th,td{border:1px solid #ccd3da;padding:4px 7px;text-align:left;vertical-align:top}th{background:#eceff2}.foot{margin-top:22px;color:#5b6676;font-size:11px}';
-const htmlEsc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const REPORT_CSS = 'body{font-family:Arial,Helvetica,sans-serif;color:#192230;margin:24px;font-size:12px;line-height:1.45}h1{font-size:20px;margin:0 0 2px}h2{font-size:14px;margin:20px 0 6px;border-bottom:1px solid #ccd3da;padding-bottom:3px}.sub{color:#5b6676;margin:0 0 10px}table{border-collapse:collapse;width:100%;margin:6px 0}th,td{border:1px solid #ccd3da;padding:4px 7px;text-align:left;vertical-align:top}th{background:#eceff2}.foot{margin-top:22px;color:#5b6676;font-size:11px}';
+export const htmlEsc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function Tbl({ head, rows }) {
+export function Tbl({ head, rows }) {
   return <table><thead><tr>{head.map((x) => <th key={x}>{x}</th>)}</tr></thead><tbody>{rows.length ? rows.map((r, i) => <tr key={i}>{r.map((x, j) => <td key={j}>{x}</td>)}</tr>) : <tr><td colSpan={head.length}>None</td></tr>}</tbody></table>;
 }
-function ReportBody({ I, today }) {
+export function ReportBody({ I, today }) {
   const d = I.data, h = d.health, s = h.scope;
   const recs = I.recs.filter(isLive).sort((a, b) => a.priority.localeCompare(b.priority));
   const res = I.analysis && I.analysis.latest && I.analysis.latest.result;
@@ -590,7 +683,7 @@ function ReportBody({ I, today }) {
   );
 }
 
-function ReportModal({ I }) {
+export function ReportModal({ I }) {
   const ref = useRef(null);
   const [today] = useState(() => new Date().toLocaleString());
   const name = I.data.health.scope.name;
@@ -611,23 +704,26 @@ function ReportModal({ I }) {
 }
 
 /* ---------- detailed numbers (status, stage, department) ---------- */
-function PctBar({ label, done, total, extra, color }) {
+function PctBar({ label, done, total, extra, color, onClick }) {
   const raw = total ? done / total * 100 : 0;
   const width = done > 0 ? Math.max(raw, 1.5) : 0;    // keep a visible sliver for non-zero counts so a single item doesn't look empty
   return (
-    <div className="bar-row"><div className="lbl" title={label}>{label}</div>
+    <div className={'bar-row' + (onClick ? ' clickable' : '')} onClick={onClick} title={onClick ? 'Click to see these records' : undefined}><div className="lbl" title={label}>{label}</div>
       <div className="bar-track"><div className="bar-seg" style={{ width: width + '%', background: color || 'var(--grad)' }} /></div>
       <div className="pct">{raw.toFixed(2)}%{extra && <> <span style={{ color: 'var(--text-muted)' }}>({done})</span></>}</div></div>
   );
 }
-function DashboardDetail({ open }) {
+export function DashboardDetail() {
   const S = useStore();
+  const ui = useUi();
+  const open = (k) => ui.openModal(<RecordDrawer refKey={k} />);
   if (!S.inst.length) return <NoContext />;
   const insts = S.inst;
   // Not-applicable and still-to-review records are left out of every completion percentage.
   const active = insts.filter((i) => i.state === 'active' && i.status !== 'Not Applicable');
   const review = insts.filter((i) => i.state === 'review').length, na = insts.length - active.length - review;
   const counts = Object.fromEntries(STATUS_LIST.map((s) => [s, 0]));
+  const dueIn = (i, n) => { if (!i.tr.next_due_date || i.status === 'Compliant / Completed' || i.status === 'On Hold') return false; const d = daysUntil(i.tr.next_due_date); return d !== null && d >= 0 && d <= n; };
   let overdue = 0, due7 = 0, due30 = 0;
   for (const i of active) {
     counts[i.status] = (counts[i.status] || 0) + 1;
@@ -647,7 +743,14 @@ function DashboardDetail({ open }) {
     byStage[sid].total++; if (i.status === 'Compliant / Completed') byStage[sid].done++;
   }
   const topOverdue = active.filter((i) => i.status === 'Overdue').map((i) => ({ i, d: i.tr.next_due_date ? daysUntil(i.tr.next_due_date) : null })).sort((a, b) => (a.d ?? 0) - (b.d ?? 0)).slice(0, 8);
-  const tile = (n, label, color, title) => <div className="stat-tile" title={title} key={label}><div className="num" style={color ? { color } : undefined}>{n}</div><div className="label">{label}</div></div>;
+  const rowsFor = {
+    'Applicable items': active, 'Compliant / completed': active.filter((i) => i.status === 'Compliant / Completed'), 'Overdue': active.filter((i) => i.status === 'Overdue'),
+    'Due in 7 days': active.filter((i) => dueIn(i, 7)), 'Due in 30 days': active.filter((i) => dueIn(i, 30)), 'Blocked': active.filter((i) => i.blocked),
+    'Documents awaiting verification': active.filter((i) => i.docs && i.docs.pending), 'Expired / rejected documents': active.filter((i) => i.docs && (i.docs.expired || i.docs.rejected)),
+    'Need applicability review': insts.filter((i) => i.state === 'review'), 'Not applicable': insts.filter((i) => i.state !== 'review' && !active.includes(i))
+  };
+  const tile = (n, label, color, title) => <button type="button" className="stat-tile clickable" title={(title ? title + '. ' : '') + 'Click to see these records'} key={label} onClick={() => listOf(label, rowsFor[label] || [], title)}><div className="num" style={color ? { color } : undefined}>{n}</div><div className="label">{label}</div></button>;
+  const listOf = (title, rows, sub) => ui.openModal(<RecordListModal title={title} rows={rows} sub={sub} />);
   const docPending = active.reduce((n, i) => n + (i.docs ? i.docs.pending : 0), 0), docBad = active.reduce((n, i) => n + (i.docs ? i.docs.expired + i.docs.rejected : 0), 0);
   return (
     <>
@@ -660,16 +763,16 @@ function DashboardDetail({ open }) {
       </div>
       <div className="dash-cols">
         <div className="card"><h3 style={{ marginBottom: 10 }}>By status</h3>
-          {STATUS_LIST.filter((s) => s !== 'Not Applicable').map((s) => <PctBar key={s} label={s} done={counts[s] || 0} total={active.length} extra color={STATUS_DEFS[s] ? `var(--${STATUS_DEFS[s].cls})` : null} />)}</div>
+          {STATUS_LIST.filter((s) => s !== 'Not Applicable').map((s) => <PctBar key={s} label={s} done={counts[s] || 0} total={active.length} extra color={STATUS_DEFS[s] ? `var(--${STATUS_DEFS[s].cls})` : null} onClick={() => listOf(s, active.filter((i) => i.status === s))} />)}</div>
         <div className="card"><h3 style={{ marginBottom: 10 }}>Top overdue items</h3>
           {topOverdue.length ? <table className="simple"><tbody><tr><th>ID</th><th>Description</th><th>Days overdue</th></tr>
             {topOverdue.map((x) => <tr key={x.i.key} onClick={() => open(x.i.key)}><td className="mono">{x.i.item.compliance_id}</td><td>{(x.i.item.brief_description || '').slice(0, 46)}{x.i.scopeShort && ' · ' + x.i.scopeShort}</td><td className="mono" style={{ color: 'var(--bad)' }}>{Math.abs(x.d)}</td></tr>)}
           </tbody></table> : <div style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>No overdue items right now.</div>}</div>
       </div>
       <div className="section-title">Completion % by stage</div>
-      <div className="card">{Object.keys(byStage).map((sid) => <PctBar key={sid} label={byStage[sid].name} done={byStage[sid].done} total={byStage[sid].total} />)}</div>
+      <div className="card">{Object.keys(byStage).map((sid) => <PctBar key={sid} label={byStage[sid].name} done={byStage[sid].done} total={byStage[sid].total} onClick={() => listOf(byStage[sid].name, active.filter((i) => effectiveStageId(S, i.item) === sid))} />)}</div>
       <div className="section-title">Completion % by department</div>
-      <div className="card">{Object.keys(byDept).map((d) => <PctBar key={d} label={d} done={byDept[d].done} total={byDept[d].total} />)}</div>
+      <div className="card">{Object.keys(byDept).map((d) => <PctBar key={d} label={d} done={byDept[d].done} total={byDept[d].total} onClick={() => listOf(d, active.filter((i) => i.item.department === d))} />)}</div>
     </>
   );
 }

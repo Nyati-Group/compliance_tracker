@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { useStore } from '../state/store.jsx';
 import { useSticky } from '../state/sticky.js';
 import { useUi, Chip, Badge, Empty } from '../ui/ui.jsx';
@@ -6,6 +7,7 @@ import { fmtDate } from '../lib/format.js';
 import { categoryOf, ctxName, effectiveStageId, setupSteps, stageStats, stageStatusLabel } from '../lib/records.js';
 import RecordDrawer from '../components/RecordDrawer.jsx';
 import { openSetup } from './Setup.jsx';
+import { useIntel, useFolds, IntelLoading, Health, StageReadiness, DocHealth, Trend } from './Dashboard.jsx';
 
 export const NoContext = () => <Empty>No company or project yet. Open the Projects tab to add one.</Empty>;
 
@@ -34,6 +36,10 @@ export default function Stages() {
   const ui = useUi();
   const [SF, setSF] = useSticky('stages.filters', NO_FILTERS);
   const [openStages, setOpenStages] = useSticky('stages.open', () => new Set(['S0', 'S1']));
+  useEffect(() => { if (S.dashPortfolio) S.setDashPortfolio(false); }, [S.dashPortfolio]);   // stages are per company or project
+  const intel = useIntel();
+  const folds = useFolds('stages');
+  const fold = (k, d) => folds(k, k === 'stages' ? true : d);   // stage readiness opens by default here
   if (!S.inst.length && !S.ctx.projectId && !S.ctx.companyId) return <NoContext />;
 
   const pick = (f) => [...new Set(S.inst.map(f).filter(Boolean))].sort();
@@ -57,8 +63,20 @@ export default function Stages() {
   const open = (key) => ui.openModal(<RecordDrawer refKey={key} />);
   const project = S.ctx.projectId && S.projects[S.ctx.projectId];
 
+  const health = intel.I.error && intel.I.key === intel.key ? <div className="banner bad">{intel.I.error} <button className="btn sm" type="button" onClick={() => intel.load(intel.key, false)}>Try again</button></div>
+    : !intel.ready ? <IntelLoading txt="Calculating stage readiness and compliance health…" />
+      : <div className="stage-health">
+        <Health d={intel.I.data} />
+        <StageReadiness h={intel.I.data.health} open={open} fold={fold} />
+        <DocHealth h={intel.I.data.health} open={open} fold={fold} />
+        <Trend trend={intel.I.trend} range={intel.range} setRange={intel.setRange} fold={fold} />
+      </div>;
+
   return (
     <>
+      <div className="section-title" style={{ margin: '0 0 8px' }}>Stage readiness and compliance health — {ctxName(S, S.ctx)}</div>
+      {health}
+      <div className="section-title" style={{ margin: '22px 0 8px' }}>Stage checklist</div>
       <div className="filters">
         {sel('dept', 'Department', pick((i) => i.item.department))}
         {sel('level', 'Compliance level', pick((i) => i.item.compliance_level))}

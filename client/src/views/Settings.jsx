@@ -21,6 +21,7 @@ export default function Settings() {
       <RiskClassification />
       <HealthSettings key={JSON.stringify((S.settingsMap || {}).health || null)} />
       <RegSources />
+      <Password />
     </>
   );
 }
@@ -49,7 +50,7 @@ function Reminders() {
     <div className="card" style={{ maxWidth: 640, marginBottom: 18 }}>
       <h3 style={{ marginBottom: 4 }}>Reminders</h3>
       <div style={{ color: 'var(--text-muted)', fontSize: 12.5, marginBottom: 12 }}>A notice appears in the bell (top right) for people who can act on a record. Each notice is created once. Email is not set up.</div>
-      {!canSet && <div className="readonly-note">Only a Company Admin or Master Admin can change these rules.</div>}
+      {!canSet && <div className="readonly-note">Only an Admin can change these rules.</div>}
       <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 12 }}><input type="checkbox" checked={on} disabled={!canSet} onChange={(e) => setOn(e.target.checked)} /> Send reminders</label>
       <div className="field"><label>Remind this many days before a due date or document expiry</label><input value={days} disabled={!canSet} onChange={(e) => setDays(e.target.value)} /><div className="fact-sub">Separate with commas. 0 means on the day.</div></div>
       <div className="field"><label>After a due date has passed, remind again after this many days</label><input value={over} disabled={!canSet} onChange={(e) => setOver(e.target.value)} /><div className="fact-sub">For example 1, 7, 14, 30.</div></div>
@@ -108,7 +109,7 @@ function HealthSettings() {
     <div className="card" style={{ maxWidth: 760, marginBottom: 18 }}>
       <h3 style={{ marginBottom: 4 }}>Compliance health score</h3>
       <div style={{ color: 'var(--text-muted)', fontSize: 12.5 }}>These starting values are suggestions, not legal classifications. Change them to match how your team judges risk. The score is recalculated for every project afterwards.</div>
-      {!can && <div className="readonly-note" style={{ marginTop: 8 }}>Only a Company Admin or Master Admin can change these.</div>}
+      {!can && <div className="readonly-note" style={{ marginTop: 8 }}>Only an Admin can change these.</div>}
       {group('Risk weights', 'Points per record, by risk level.', <>
         {LEVELS.map((k) => fld(LEVEL_TXT[k], num('weights', k)))}
         {fld('Weight for records nobody has classified', <select value={f.unclassified_level} disabled={!can} onChange={(e) => setF({ ...f, unclassified_level: e.target.value })}>{LEVELS.map((l) => <option key={l} value={l}>{LEVEL_TXT[l]}</option>)}</select>)}
@@ -130,6 +131,27 @@ function HealthSettings() {
         <button className="btn primary" type="button" onClick={() => put(fromForm(f), 'Saved. Every project score is being recalculated.')}>Save score settings</button>
         <button className="btn" type="button" onClick={() => { if (window.confirm('Put every score setting back to the suggested values?')) put(JSON.parse(JSON.stringify(DEFAULT_HEALTH_UI)), 'Reset to the suggested values.'); }}>Reset to the suggested values</button>
       </div>}
+    </div>
+  );
+}
+
+function Password() {
+  const S = useStore();
+  const { toast } = useUi();
+  const [cur, setCur] = useState(''), [next, setNext] = useState('');
+  const submit = async (e) => {
+    e.preventDefault();
+    try { await api('POST', '/auth/password', { current: cur, next }); setCur(''); setNext(''); toast('Password changed.'); } catch (err) { toast(err.message); }
+  };
+  return (
+    <div className="card" style={{ maxWidth: 420 }}>
+      <h3 style={{ marginBottom: 4 }}>Change password</h3>
+      <div style={{ color: 'var(--text-muted)', fontSize: 12, marginBottom: 12 }}>Signed in as {S.me.name} ({S.me.email}) · {S.me.role_label || S.me.role}</div>
+      <form onSubmit={submit}>
+        <div className="field"><label>Current password</label><input type="password" autoComplete="current-password" required value={cur} onChange={(e) => setCur(e.target.value)} /></div>
+        <div className="field"><label>New password (min 10 characters)</label><input type="password" autoComplete="new-password" required minLength={10} value={next} onChange={(e) => setNext(e.target.value)} /></div>
+        <button className="btn primary" type="submit" style={{ marginTop: 12 }}>Change password</button>
+      </form>
     </div>
   );
 }

@@ -15,22 +15,21 @@ export const CAPS = {
 };
 const ALL = Object.keys(CAPS);
 
+// Four roles. A user record with any other (retired) role gets no permissions until an admin gives it one of these.
 export const ROLE_INFO = {
-  admin: { label: 'Master Admin', description: 'Everything, including users.', caps: ALL },
-  company_admin: { label: 'Company Admin', description: 'Everything except managing users.', caps: ALL.filter((c) => c !== 'manage_users') },
+  admin: { label: 'Admin', description: 'Everything, including users and passwords.', caps: ALL },
   head: { label: 'Compliance Manager', description: 'Runs the register: decides applicability, sets up projects, verifies documents, acts on AI recommendations.', caps: ['edit_tracking', 'upload_docs', 'verify_docs', 'decide_applicability', 'manage_setup', 'override_completion', 'manage_actions', 'review_regulatory'] },
-  dept_head: { label: 'Department Head', description: 'Updates status and verifies documents.', caps: ['edit_tracking', 'upload_docs', 'verify_docs'] },
+  approver: { label: 'Approver', description: 'Reviews compliance, verifies documents, sees the AI analysis.', caps: ['edit_tracking', 'upload_docs', 'verify_docs'] },
   owner: { label: 'Compliance Owner', description: 'Updates status and uploads documents.', caps: ['edit_tracking', 'upload_docs'] },
-  approver: { label: 'Approver', description: 'Updates status and verifies documents.', caps: ['edit_tracking', 'upload_docs', 'verify_docs'] },
-  project_manager: { label: 'Project Manager', description: 'Sets up projects and updates status for their projects.', caps: ['edit_tracking', 'upload_docs', 'manage_setup'] },
-  readonly: { label: 'Auditor', description: 'Read-only access.', caps: [] },
 };
+const NO_ROLE = { label: 'No role', description: 'No access until an admin assigns a role.', caps: [] };
 export const ROLES = Object.keys(ROLE_INFO);
-export const capsOf = (role) => (ROLE_INFO[role] || ROLE_INFO.readonly).caps;
+export const capsOf = (role) => (ROLE_INFO[role] || NO_ROLE).caps;
+export const roleLabel = (role) => (ROLE_INFO[role] || NO_ROLE).label;
 export const hasCap = (user, cap) => !!user && capsOf(user.role).includes(cap);
 
-/** Admins and company admins always see everything; anyone else with a project list is limited to it. */
-export const isRestricted = (user) => !['admin', 'company_admin'].includes(user.role) && Array.isArray(user.project_ids);
+/** Admins always see everything; anyone else with a project list is limited to it. */
+export const isRestricted = (user) => user.role !== 'admin' && Array.isArray(user.project_ids);
 
 // The scope id is whatever follows the last "__" in a tracking/audit/document/applicability key.
 export const scopeOfKey = (key) => { const i = String(key).lastIndexOf('__'); return i < 0 ? null : String(key).slice(i + 2); };

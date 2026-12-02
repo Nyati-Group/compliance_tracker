@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useStore } from './state/store.jsx';
 import { ModalHost } from './ui/ui.jsx';
+import { logout } from './lib/api.js';
 import { ctxValue, projectsIn } from './lib/records.js';
 import { PROJECT_CATS } from './lib/constants.js';
 import Bell from './components/Notifications.jsx';
@@ -55,6 +56,16 @@ export default function App() {
   const unreadRu = (S.ru.rows || []).filter((r) => r.relevant && !r.read && !r.archive).length;
   const View = VIEWS[S.view] || Dashboard;
   useEffect(() => { window.scrollTo(0, 0); }, [S.view]);   // each screen opens at its top
+  // Sign out after the idle period with no mouse or keyboard use (background refreshes do not count as activity).
+  useEffect(() => {
+    const limit = (me.idle_minutes || 30) * 60000;
+    let last = Date.now();
+    const bump = () => { last = Date.now(); };
+    const evs = ['mousedown', 'keydown', 'scroll', 'touchstart'];
+    evs.forEach((e) => addEventListener(e, bump, { passive: true }));
+    const t = setInterval(() => { if (Date.now() - last > limit) logout(); }, 30000);
+    return () => { clearInterval(t); evs.forEach((e) => removeEventListener(e, bump)); };
+  }, [me.idle_minutes]);
   return (
     <>
       <div id="app">
@@ -96,6 +107,7 @@ export default function App() {
               <ProjectSelect />
               <span className="pill" style={{ cursor: 'default' }}>{me.name} · {me.role_label || me.role}</span>
               <Bell />
+              <button className="pill" type="button" onClick={logout}>Sign out</button>
             </div>
           </div>
           <main id="main">{S.loaded ? <View /> : <div className="empty-state">Loading compliance data…</div>}</main>

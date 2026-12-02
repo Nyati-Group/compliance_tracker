@@ -76,7 +76,7 @@ export function registerRegulatory(app, { db, bucket, requireCap, withScopes, ai
     try {
       const users = (await db.collection('users').find({}, { projection: { name: 1, role: 1, project_ids: 1 } }).toArray())
         .filter((u) => (ROLE_INFO[u.role]?.caps || []).includes('edit_tracking'))
-        .map((u) => ({ email: String(u._id), name: u.name || String(u._id), role: u.role, project_ids: Array.isArray(u.project_ids) && !['admin', 'company_admin'].includes(u.role) ? u.project_ids.map(String) : null }));
+        .map((u) => ({ email: String(u._id), name: u.name || String(u._id), role: u.role, project_ids: Array.isArray(u.project_ids) && u.role !== 'admin' ? u.project_ids.map(String) : null }));
       res.json({ categories: CATEGORIES, stages: STAGES.map((s) => ({ id: s, label: STAGE_LABEL[s] })), applicability: APPLICABILITY, users });
     } catch (e) { fail(res, e); }
   });

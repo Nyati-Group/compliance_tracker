@@ -53,13 +53,9 @@ const PROJECTS = [
 
 const USERS = [
   ['admin@demo.test', 'Asha Admin', 'admin', null],
-  ['companyadmin@demo.test', 'Chetan Company Admin', 'company_admin', null],
   ['manager@demo.test', 'Meera Joshi', 'head', null],
-  ['depthead@demo.test', 'Dinesh Dept Head', 'dept_head', null],
   ['owner@demo.test', 'Omkar Owner', 'owner', null],
-  ['approver@demo.test', 'Aparna Approver', 'approver', null],
-  ['pm@demo.test', 'Rohan Kulkarni', 'project_manager', ['proj_demo_skyline']],
-  ['auditor@demo.test', 'Arun Auditor', 'readonly', null]
+  ['approver@demo.test', 'Aparna Approver', 'approver', null]
 ];
 
 // Fictional regulatory updates: the text is written for the demo and the links go nowhere.
