@@ -21,8 +21,31 @@ export default function Settings() {
       <RiskClassification />
       <HealthSettings key={JSON.stringify((S.settingsMap || {}).health || null)} />
       <RegSources />
+      <SessionLimit />
       <Password />
     </>
+  );
+}
+
+function SessionLimit() {
+  const S = useStore();
+  const { toast } = useUi();
+  const canSet = S.can('manage_settings');
+  const saved = ((S.settingsMap || {}).session || {}).max_hours || S.me.session_hours || 4;
+  const [hours, setHours] = useState(String(saved));
+  const save = async () => {
+    const h = Number(hours);
+    if (!Number.isInteger(h) || h < 1 || h > 24) { toast('Enter a whole number of hours from 1 to 24.'); return; }
+    try { await S.putDoc('settings', 'session', { max_hours: h }); toast(`Saved. Everyone now signs in again ${h} hour${h === 1 ? '' : 's'} after signing in.`, 5000); } catch (e) { toast(e.message); }
+  };
+  return (
+    <div className="card" style={{ maxWidth: 640, marginBottom: 18 }}>
+      <h3 style={{ marginBottom: 4 }}>Sign-in limit</h3>
+      <div style={{ color: 'var(--text-muted)', fontSize: 12.5, marginBottom: 12 }}>Everyone is signed out this many hours after signing in, even while they are working, and must sign in again. Separately, anyone inactive for {S.me.idle_minutes || 30} minutes is signed out.</div>
+      {!canSet && <div className="readonly-note">Only an Admin can change this.</div>}
+      <div className="field"><label>Sign in again after (hours)</label><input type="number" min="1" max="24" step="1" value={hours} disabled={!canSet} onChange={(e) => setHours(e.target.value)} style={{ maxWidth: 120 }} /><div className="fact-sub">1 to 24. Default 4. A change applies to sessions already open.</div></div>
+      {canSet && <button className="btn primary" type="button" onClick={save}>Save sign-in limit</button>}
+    </div>
   );
 }
 

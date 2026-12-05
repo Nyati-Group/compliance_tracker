@@ -6,6 +6,7 @@ import { Core } from '../lib/core.js';
 import { ALL_COLS, DEFAULT_REGISTER_COLS } from '../lib/constants.js';
 import { ctxName, effectiveStageId } from '../lib/records.js';
 import RecordDrawer from '../components/RecordDrawer.jsx';
+import { RegisterItemModal, RegisterChanges, RegisterProcess } from '../components/RegisterItem.jsx';
 
 const colLabel = (c) => ALL_COLS.find((x) => x[0] === c)[1];
 
@@ -52,11 +53,15 @@ export default function Register() {
         <select className="pill" value={f.level} onChange={set('level')}><option value="">All levels</option>{[...new Set(S.items.map((i) => i.compliance_level).filter(Boolean))].sort().map((l) => <option key={l}>{l}</option>)}</select>
         {!master && <select className="pill" value={f.app} onChange={set('app')}><option value="">Any applicability</option>{Core.APPLICABILITY.map((a) => <option key={a}>{a}</option>)}</select>}
         <button className="btn primary" type="button" onClick={exportCsv}>Export CSV</button>
+        {S.can('manage_register') && <button className="btn primary" type="button" onClick={() => ui.openModal(<RegisterItemModal />)}>Add a compliance</button>}
       </div>
+      <RegisterProcess />
       <div className="tabs-row" style={{ margin: '0 0 8px' }}>
         <button type="button" className={'tabbtn' + (!master ? ' on' : '')} onClick={() => setMaster(false)}>Selected view: {ctxName(S, S.ctx)} <b>{S.inst.length}</b></button>
-        <button type="button" className={'tabbtn' + (master ? ' on' : '')} onClick={() => setMaster(true)}>Whole master list <b>{S.items.length}</b></button>
+        <button type="button" className={'tabbtn' + (master === true ? ' on' : '')} onClick={() => setMaster(true)}>Whole master list <b>{S.items.length}</b></button>
+        <button type="button" className={'tabbtn' + (master === 'changes' ? ' on' : '')} onClick={() => setMaster('changes')}>Changes to the register</button>
       </div>
+      {master === 'changes' ? <RegisterChanges /> : <>
       <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '-2px 0 8px' }}>{master
         ? 'Every compliance in the master register, once each. Status is tracked per company or project, so pick a view to update it.'
         : S.ctx.projectId ? 'Records tracked for this project (including its phases and buildings). Company-wide obligations are under “Company-wide” at the top.'
@@ -67,6 +72,7 @@ export default function Register() {
         <tbody>{rows.map((inst) => <tr key={inst.key} onClick={() => ui.openModal(<RecordDrawer refKey={inst.key} />)}>{cols.map((c) => <td key={c} title={value(inst, c) ?? ''}>{value(inst, c)}</td>)}</tr>)}</tbody>
       </table></div>
       <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-muted)' }}>{rows.length} of {source.length} {master ? 'compliances in the master register' : 'records in this view'}</div>
+      </>}
     </>
   );
 }

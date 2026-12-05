@@ -15,6 +15,8 @@ import { loadShared, healthOf, publicHealth, saveSnapshot, previousSnapshot, tre
 import { buildRecommendations, DEFAULT_HEALTH, mergeSettings as mergeHealthSettings } from './health.mjs';
 import { registerRegulatory, ensureIndexes as ensureRegulatoryIndexes, serverlessBudget } from './regulatory-routes.mjs';
 import { registerDocStudio } from './docstudio-routes.mjs';
+import { registerWorkflowRoutes, registerExternalRoutes } from './workflow-routes.mjs';
+import { liveItems, refreshRegister, isItem, STAGES } from './register.mjs';
 import { startScheduler as startRegulatoryScheduler, runMonitoring as runRegulatoryMonitoring } from './regulatory.mjs';
 import { initKnowledge, retrieve, trackingContext, buildContext, extractSources, askModel, askGemini, rewriteQueries } from './chat.js';
 
@@ -110,8 +112,9 @@ async function verifyPassword(pw, stored) {
 const DUMMY_HASH = await hashPassword(crypto.randomBytes(8).toString('hex'));
 
 const sign = (payload) => crypto.createHmac('sha256', SECRET).update(payload).digest('base64url');
-function makeToken(user) {
-  const p = Buffer.from(JSON.stringify({ e: user._id, v: user.tv || 0, x: Date.now() + SESSION_MS })).toString('base64url');
+// `i` is when the person signed in; renewing the token keeps it, so the sign-in limit counts from the real sign-in.
+function makeToken(user, issued = Date.now()) {
+  const p = Buffer.from(JSON.stringify({ e: user._id, v: user.tv || 0, i: issued, x: Date.now() + SESSION_MS })).toString('base64url');
   return `${p}.${sign(p)}`;
 }
 function readToken(token) {
@@ -126,6 +129,20 @@ function readToken(token) {
   } catch { return null; }
 }
 const cookieOpts = { httpOnly: true, sameSite: 'strict', secure: PROD, maxAge: SESSION_MS, path: '/' };
+
+// Everyone must sign in again this many hours after signing in, however active they are. An Admin sets it in
+// Settings (settings/session); it is re-read at most once a minute so a change applies to every open session.
+const DEFAULT_SESSION_HOURS = 4;
+const MAX_SESSION_HOURS = 24;
+const okSessionHours = (h) => typeof h === 'number' && Number.isInteger(h) && h >= 1 && h <= MAX_SESSION_HOURS;
+let sessionCfg = { hours: DEFAULT_SESSION_HOURS, at: 0 };
+async function sessionHours() {
+  if (Date.now() - sessionCfg.at > 60000) {
+    const s = await db.collection('settings').findOne({ _id: 'session' });
+    sessionCfg = { hours: okSessionHours(s?.max_hours) ? s.max_hours : DEFAULT_SESSION_HOURS, at: Date.now() };
+  }
+  return sessionCfg.hours;
+}
 
 /* First run: create the admin from ADMIN_EMAIL / ADMIN_PASSWORD when there are no users. */
 if ((await users.countDocuments()) === 0) {
@@ -151,8 +168,10 @@ function clean(v, depth = 0) {
 }
 const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 200 && !/[\0$\/\\]/.test(id) && !id.startsWith('$');
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// `real_role` differs from `role` only while a user allowed to switch roles is viewing the app as another role.
 const publicUser = (u) => ({
   email: u._id, name: u.name, role: u.role, role_label: roleLabel(u.role), caps: capsOf(u.role),
+  real_role: u.real_role || u.role, real_role_label: roleLabel(u.real_role || u.role), can_switch_role: !!u.can_switch_role,
   active: u.active !== false, project_ids: Array.isArray(u.project_ids) ? u.project_ids : null
 });
 
@@ -183,7 +202,9 @@ app.get('/healthz', async (req, res) => {
   catch { res.status(503).json({ ok: false }); }
 });
 
-app.use(jsonBody({ limit: 100 * 1024 }));
+// Word reports carry their whole table (and the logo), so that one route takes larger bodies.
+const smallJson = jsonBody({ limit: 100 * 1024 }), reportJson = jsonBody({ limit: 8 * 1024 * 1024 });
+app.use((req, res, next) => (req.path === '/api/reports/docx' ? reportJson : smallJson)(req, res, next));
 
 // CSRF defence in depth (cookie is SameSite=Strict): writes must be JSON and same-origin.
 app.use((req, res, next) => {
@@ -231,12 +252,14 @@ app.post('/auth/logout', (req, res) => {
 app.use(async (req, res, next) => {
   try {
     const t = readToken(getCookie(req, 'sid'));
-    if (t) {
+    // Tokens from before the sign-in limit existed carry no sign-in time; they count as expired.
+    if (t && t.i && Date.now() - t.i < (await sessionHours()) * 3600000) {
       const u = await users.findOne({ _id: t.e });
       if (u && u.active !== false && (u.tv || 0) === t.v) {
-        req.user = u;
+        // A user allowed to switch roles works with the permissions of the role they chose to view the app as.
+        req.user = u.can_switch_role && ROLES.includes(u.acting_role) && u.acting_role !== u.role ? { ...u, real_role: u.role, role: u.acting_role } : u;
         // Sliding idle timeout: renew the session (at most once a minute) while the user is active.
-        if (t.x - Date.now() < SESSION_MS - 60000) res.cookie('sid', makeToken(u), cookieOpts);
+        if (t.x - Date.now() < SESSION_MS - 60000) res.cookie('sid', makeToken(u, t.i), cookieOpts);
       }
     }
     next();
@@ -248,6 +271,8 @@ const noCache = { 'Cache-Control': 'no-cache' };
 app.use(serveStatic(imagesDir, { prefix: '/images' }));
 app.use(serveStatic(path.join(clientDir, 'assets'), { prefix: '/assets', headers: () => ({ 'Cache-Control': 'public, max-age=31536000, immutable' }) }));
 app.get('/login.html', (req, res) => res.sendFile(path.join(clientDir, 'login.html'), noCache));
+// The page an outside person opens from their access link (the token travels after #, so it never reaches the server's logs as a URL).
+app.get('/external.html', (req, res) => res.sendFile(path.join(clientDir, 'external.html'), noCache));
 
 // Public, but guarded by a shared secret instead of a session: the daily reminder/health/regulatory
 // run, for a scheduler with no session of its own (e.g. Vercel Cron — see vercel.json). `cronDailyDeps.run`
@@ -260,6 +285,9 @@ app.all('/api/cron/daily', async (req, res) => {
   try { await cronDailyDeps.run(); res.json({ ok: true }); }
   catch (e) { console.error('Cron run failed:', e); res.status(500).json({ error: 'cron run failed' }); }
 });
+
+// Public, but guarded by an outside person's access link (see workflow-routes.mjs).
+registerExternalRoutes(app, { db, saveDocument: (...a) => saveDocument(...a), maxUpload: MAX_UPLOAD, uploadExt: UPLOAD_EXT });
 
 // Everything below needs a signed-in user.
 app.use((req, res, next) => {
@@ -274,12 +302,25 @@ const requireCap = (cap) => (req, res, next) =>
   hasCap(req.user, cap) ? next() : res.status(403).json({ error: 'not allowed for your role' });
 const requireRole = (...roles) => (req, res, next) =>
   roles.includes(req.user.role) ? next() : res.status(403).json({ error: 'not allowed for your role' });
-// The AI project health and risk analysis is for Admins, Compliance Managers and Approvers only.
-const aiRoles = requireRole('admin', 'head', 'approver');
+// The AI project health and risk analysis is for Admins and Approvers only (the Reports tab).
+const aiRoles = requireRole('admin', 'approver');
 // Loads the user's project access once per request.
 const withScopes = async (req, res, next) => { try { req.allowed = await allowedScopes(db, req.user); next(); } catch (e) { next(e); } };
 
-app.get('/auth/me', (req, res) => res.json({ ...publicUser(req.user), idle_minutes: SESSION_MS / 60000 }));
+app.get('/auth/me', async (req, res) => res.json({ ...publicUser(req.user), idle_minutes: SESSION_MS / 60000, session_hours: await sessionHours() }));
+
+// For users an Admin has allowed to (for understanding and testing the app): view the app as another role.
+// Choosing their own role again goes back to normal.
+app.post('/auth/view-as', async (req, res) => {
+  try {
+    if (!req.user.can_switch_role) return res.status(403).json({ error: 'Role switching is not turned on for your account.' });
+    const role = req.body?.role;
+    if (!ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role.' });
+    const real = req.user.real_role || req.user.role;
+    await users.updateOne({ _id: req.user._id }, role === real ? { $unset: { acting_role: '' } } : { $set: { acting_role: role } });
+    res.json({ ok: true });
+  } catch (e) { console.error(e); res.status(500).json({ error: 'server error' }); }
+});
 app.get('/auth/roles', (req, res) => res.json({
   roles: ROLES.map((r) => ({ key: r, label: ROLE_INFO[r].label, description: ROLE_INFO[r].description, caps: ROLE_INFO[r].caps })),
   caps: CAPS
@@ -332,8 +373,14 @@ app.put('/auth/users/:email', requireCap('manage_users'), async (req, res) => {
     const email = req.params.email.toLowerCase();
     const target = await users.findOne({ _id: email });
     if (!target) return res.status(404).json({ error: 'No such user.' });
-    const { name, role, active, password } = req.body || {};
+    const { name, role, active, password, can_switch_role } = req.body || {};
     const set = {};
+    const unset = {};
+    if (can_switch_role !== undefined) {
+      if (typeof can_switch_role !== 'boolean') return res.status(400).json({ error: 'Invalid value.' });
+      set.can_switch_role = can_switch_role;
+      if (!can_switch_role) unset.acting_role = '';   // turning it off puts them back on their own role
+    }
     let revoke = false;
     if (req.body && req.body.project_ids !== undefined) { set.project_ids = await cleanProjectIds(req.body.project_ids); revoke = true; }
     if (name !== undefined) { set.name = String(name).trim().slice(0, 100); if (!set.name) return res.status(400).json({ error: 'Enter a name.' }); }
@@ -354,6 +401,7 @@ app.put('/auth/users/:email', requireCap('manage_users'), async (req, res) => {
     }
     const update = { $set: set };
     if (revoke) update.$inc = { tv: 1 };
+    if (Object.keys(unset).length) update.$unset = unset;
     if (Object.keys(set).length) await users.updateOne({ _id: email }, update);
     res.json({ ok: true });
   } catch (e) { if (e.status && e.status < 500) return res.status(e.status).json({ error: e.message }); console.error(e); res.status(500).json({ error: 'server error' }); }
@@ -483,7 +531,9 @@ app.post('/api/chat/feedback', async (req, res) => {
 });
 
 /* ----------------------------- project compliance intelligence ----------------------------- */
-const itemIds = new Set(JSON.parse(fs.readFileSync(path.join(sharedDir, 'items.json'), 'utf8')).map((i) => i.compliance_id));
+// The master register with an Admin's changes (register.mjs). Kept fresh: re-read at most every 30 s while people use the app.
+refreshRegister(db).catch((e) => console.error('Register changes could not be read:', e.message));
+app.use((req, res, next) => { refreshRegister(db).then(() => next(), () => next()); });
 const aiConfig = () => (CHAT_PROVIDER ? { provider: CHAT_PROVIDER, apiKey: CHAT_PROVIDER === 'gemini' ? GEMINI_API_KEY : ANTHROPIC_API_KEY, model: CHAT_MODEL, fallbackModel: CHAT_PROVIDER === 'gemini' ? GEMINI_FALLBACK_MODEL : null } : null);
 
 // A tracking/document key ends in a company, project, phase or building id; find the project or company view it belongs to.
@@ -649,7 +699,7 @@ app.post('/api/risk/accept-suggestions', requireCap('decide_applicability'), wit
     const proposals = (JSON.parse(fs.readFileSync(path.join(sharedDir, 'risk-proposals.json'), 'utf8')).proposals) || {};
     const have = new Set((await db.collection('risk_overrides').find({}, { projection: { _id: 1 } }).toArray()).map((d) => String(d._id)));
     const now = new Date().toISOString(), ops = [];
-    for (const [cid, p] of Object.entries(proposals)) if (!have.has(cid) && itemIds.has(cid)) ops.push({ insertOne: { document: { _id: cid, level: p.level, source: 'suggested', reason: p.basis, set_by: req.user.name, at: now } } });
+    for (const [cid, p] of Object.entries(proposals)) if (!have.has(cid) && isItem(cid)) ops.push({ insertOne: { document: { _id: cid, level: p.level, source: 'suggested', reason: p.basis, set_by: req.user.name, at: now } } });
     if (ops.length) await db.collection('risk_overrides').bulkWrite(ops, { ordered: false });
     touchAllSoon();
     res.json({ ok: true, applied: ops.length });
@@ -696,8 +746,8 @@ app.post('/api/notifications/run', requireCap('manage_settings'), async (req, re
 });
 
 /* ----------------------------- regulatory updates ----------------------------- */
-const itemsList = JSON.parse(fs.readFileSync(path.join(sharedDir, 'items.json'), 'utf8'));
-const regulatory = registerRegulatory(app, { db, bucket, requireCap, withScopes, aiConfig, items: itemsList, appDir: sharedDir });
+const regulatory = registerRegulatory(app, { db, bucket, requireCap, withScopes, aiConfig, items: liveItems, appDir: sharedDir });
+registerWorkflowRoutes(app, { db, bucket, requireCap, requireRole, withScopes, generate, touchAllSoon });
 const docStudio = registerDocStudio(app, { db, bucket, requireCap, withScopes, aiConfig, attach: (...a) => attachPrepared(...a) });
 
 /* ----------------------------- data API ----------------------------- */
@@ -795,11 +845,20 @@ app.put('/api/:col/:id', guard, canWrite, withScopes, async (req, res) => {
     if (sc !== undefined && !canWriteScope(req.allowed, sc)) return res.status(403).json({ error: 'You do not have access to that.' });
     if (col === 'settings') {
       if (id === 'health') { const bad = validateHealthSettings(data); if (bad) return res.status(400).json({ error: bad }); }
+      else if (id === 'session') {
+        if (!okSessionHours(data.max_hours)) return res.status(400).json({ error: `Enter a whole number of hours from 1 to ${MAX_SESSION_HOURS}.` });
+      }
       else if (id !== 'reminders') return res.status(400).json({ error: 'unknown setting' });
       else if (!okDays(data.days, 0, 365) || !okDays(data.overdue_days, 1, 365) || typeof data.enabled !== 'boolean') return res.status(400).json({ error: 'Reminder days must be whole numbers (0-365), at most 12 of them.' });
     }
+    if (col === 'stage_overrides') {
+      // An Admin moving a compliance to another stage, or out of every stage ("UNMAPPED").
+      if (!isItem(id)) return res.status(400).json({ error: 'Unknown compliance record.' });
+      if (typeof data.stage_id !== 'string' || !(data.stage_id === 'UNMAPPED' || STAGES.some((s) => s.id === data.stage_id))) return res.status(400).json({ error: 'Unknown stage.' });
+      data.reason = String(data.reason || '').slice(0, 300);
+    }
     if (col === 'risk_overrides') {
-      if (!itemIds.has(id)) return res.status(400).json({ error: 'Unknown compliance record.' });
+      if (!isItem(id)) return res.status(400).json({ error: 'Unknown compliance record.' });
       if (!['critical', 'high', 'medium', 'low'].includes(data.level)) return res.status(400).json({ error: 'Choose Critical, High, Medium or Low.' });
       data.reason = String(data.reason || '').slice(0, 300); data.source = 'manual'; data.set_by = req.user.name; data.at = new Date().toISOString();
     }
@@ -826,6 +885,7 @@ app.put('/api/:col/:id', guard, canWrite, withScopes, async (req, res) => {
       delete data.open_action;
     }
     await db.collection(col).replaceOne({ _id: id }, stamp(col, data, req.user), { upsert: true });
+    if (col === 'settings' && id === 'session') sessionCfg.at = 0;   // apply the new sign-in limit at once on this server copy
     if (col === 'tracking') touchKeysSoon([id]);
     if (col === 'risk_overrides' || (col === 'settings' && id === 'health')) touchAllSoon();
     if (col === 'tracking') {
@@ -885,7 +945,7 @@ async function saveDocument(meta, buffer, user, { issue = null, expiry = null, e
 
 // A document the company writes itself (from a saved format) is attached to the record it was prepared for.
 async function attachPrepared(req, a, buffer, fileName, generatedId) {
-  const key = typeof a.key === 'string' ? a.key.slice(0, 200) : '', pk = Core.parseKey(key), item = pk && itemsList.find((i) => i.compliance_id === pk.compliance_id);
+  const key = typeof a.key === 'string' ? a.key.slice(0, 200) : '', pk = Core.parseKey(key), item = pk && liveItems.find((i) => i.compliance_id === pk.compliance_id);
   const name = typeof a.doc_name === 'string' ? a.doc_name.trim().slice(0, 150) : '';
   if (!validId(key) || !item) throw Object.assign(new Error('Unknown compliance record.'), { status: 400 });
   if (!canWriteScope(req.allowed, scopeOfKey(key))) throw Object.assign(new Error('You do not have access to that.'), { status: 403 });
@@ -1002,6 +1062,7 @@ cronDailyDeps.run = async () => {
 };
 
 /* ----------------------------- app shell and register data (signed-in only) ----------------------------- */
+app.get('/data/items.json', async (req, res) => { res.setHeader('Cache-Control', 'no-cache'); res.json(await refreshRegister(db)); });
 app.use(serveStatic(sharedDir, { prefix: '/data', headers: () => noCache }));
 app.get('/', (req, res) => res.sendFile(path.join(clientDir, 'index.html'), noCache));
 // On Vercel the built pages are served by its CDN (vercel.json outputDirectory), so only the API reaches this function.

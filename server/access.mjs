@@ -12,6 +12,7 @@ export const CAPS = {
   manage_actions: 'Accept, reject, assign and complete AI recommended actions',
   manage_users: 'Add users and change roles and project access',
   review_regulatory: 'Review regulatory updates: confirm applicability, assign, create tasks, close',
+  manage_register: 'Add, change and remove compliances in the master register, move them between stages, and assign people (including outside people)',
 };
 const ALL = Object.keys(CAPS);
 

@@ -10,6 +10,9 @@ import { fmtDate, fmtSize, todayISO } from '../lib/format.js';
 import { STATUS_LIST, statusDef, LEVEL_TXT, LEVELS, OTHER_DOC } from '../lib/constants.js';
 import { deadlineSummary, effectiveStageId, resolveInst } from '../lib/records.js';
 import { PrepareModal } from '../views/Documents.jsx';
+import { assignmentsFor, OUTCOMES, OUTCOME_CLS, REVIEW_TXT, REVIEW_CLS, periodLabel } from '../lib/people.js';
+import { PersonLine, AddPerson, LinkModal, useRemoveAssignment } from './People.jsx';
+import { RegisterItemModal } from './RegisterItem.jsx';
 
 const named = (v) => { const s = String(v || '').trim(); return s && !/^unassigned$/i.test(s) ? s : ''; };   // only show a person/team when one is actually named
 
@@ -49,6 +52,7 @@ export default function RecordDrawer({ refKey }) {
         <Badge cls="neutral">{it.department}</Badge>
         {inst.scopeShort && <Badge cls="neutral">{inst.scopeShort}</Badge>}
         <Badge cls={shown[0]}><span className="ic">{shown[1]}</span>{shown[2]}</Badge>
+        {S.can('manage_register') && <button className="btn sm" type="button" style={{ marginLeft: 6 }} onClick={() => openModal(<RegisterItemModal item={it} />)}>Change in register</button>}
       </>} />
       <div className="modal-body modal-stack">
         {banners.map((b, i) => <div key={i} className={'banner ' + b[0]}>{b[1]}</div>)}
@@ -57,6 +61,7 @@ export default function RecordDrawer({ refKey }) {
           {owner && <div><span className="who-label">Owner</span><span className="who-name">{owner}</span></div>}
           {approver && <div><span className="who-label">Approver</span><span className="who-name">{approver}</span></div>}
         </div></section>}
+        <PeoplePanel inst={inst} />
         {it.penalty && <section className="panel"><h4>If this is missed</h4><div className="prose">{it.penalty}</div></section>}
         {(it.typical_timeline || it.typical_issues) && <section className="panel"><h4>What to expect</h4>
           {it.typical_timeline && <div className="prose"><b>Typical time:</b> {it.typical_timeline}</div>}
@@ -73,7 +78,7 @@ export default function RecordDrawer({ refKey }) {
             {glance('Your target date', tr.next_due_date ? fmtDate(tr.next_due_date) : <span className="muted">Not set</span>)}
             {glance('Applies to', inst.scopeLabel)}
             {it.applicability && glance('Who it applies to', it.applicability)}
-            {glance('Stage', <>{curStage ? curStage.name : 'Unmapped to Stage'}{it.stage_basis && <div className="fact-sub">{it.stage_basis}</div>}</>)}
+            {glance('Stage', S.can('manage_register') ? <StageMove it={it} /> : <>{curStage ? curStage.name : 'Unmapped to Stage'}{it.stage_basis && <div className="fact-sub">{it.stage_basis}</div>}</>)}
             {glance('Level', it.compliance_level || it.level || '—')}
             {it.trigger && it.trigger !== it.applicability && glance('Starts when', it.trigger)}
             {it.due_date_raw && glance('Due date in the register', it.due_date_raw)}
@@ -96,6 +101,8 @@ export default function RecordDrawer({ refKey }) {
 
         <details className="fold" open={inst.state === 'review' || undefined}><summary><span>Does this apply?</span><Badge cls={appCls}>{inst.appStatus}</Badge></summary>
           <div className="fold-body"><ApplicabilityPanel inst={inst} detail={detail} /></div></details>
+
+        {inst.key && <details className="fold"><summary><span>Compliance reporting</span></summary><div className="fold-body"><ReportHistory recordKey={inst.key} /></div></details>}
 
         <details className="fold"><summary><span>History of changes</span></summary><div className="fold-body"><AuditList recordKey={inst.key} /></div></details>
       </div>
@@ -378,3 +385,49 @@ function DocsBox({ inst, docSel, setDocSel }) {
   );
 }
 
+
+/* ---------- people working on this record ---------- */
+function PeoplePanel({ inst }) {
+  const S = useStore();
+  const { openModal } = useUi();
+  const remove = useRemoveAssignment();
+  const [adding, setAdding] = useState(false);
+  const admin = S.can('manage_register');
+  const list = assignmentsFor(S, inst);
+  if (!list.length && !admin) return null;
+  return (
+    <section className="panel"><h4>People working on this</h4>
+      {list.map((a) => <div key={a.id}><PersonLine a={a} viaStage={a.target === 'stage'} onRemove={admin && a.target === 'record' ? remove : null} />
+        {admin && a.person.type === 'external' && <div className="fact-sub" style={{ margin: '-4px 0 8px' }}><ActionLink onClick={() => openModal(<LinkModal personKey={a.person_key} name={a.person.name} />)}>Make access link</ActionLink></div>}</div>)}
+      {!list.length && <div className="muted" style={{ fontSize: 12.5 }}>Nobody is assigned yet.</div>}
+      {admin && (adding ? <div style={{ marginTop: 10 }}><AddPerson target="record" complianceId={inst.item.compliance_id} onDone={() => setAdding(false)} /></div>
+        : <button className="btn sm" type="button" style={{ marginTop: 8 }} onClick={() => setAdding(true)}>Add a person</button>)}
+      {admin && list.some((a) => a.target === 'stage') && <div className="fact-sub" style={{ marginTop: 6 }}>People shown “via the stage” are changed in the Stages tab.</div>}
+    </section>
+  );
+}
+
+/** Admin: move this compliance to another stage (everywhere it is tracked). */
+function StageMove({ it }) {
+  const S = useStore();
+  const { toast } = useUi();
+  const cur = effectiveStageId(S, it);
+  const move = async (id) => {
+    try { await S.putDoc('stage_overrides', it.compliance_id, { stage_id: id }); toast(id === 'UNMAPPED' ? 'Removed from its stage.' : 'Moved.'); } catch (e) { toast(e.message); }
+  };
+  return (
+    <select value={cur} onChange={(e) => move(e.target.value)} style={{ maxWidth: 320 }}>
+      {S.stages.filter((s) => s.id !== 'S0').map((s) => <option key={s.id} value={s.id}>{s.id === 'UNMAPPED' ? 'Not in any stage' : s.name}{s.id === it.stage_id ? ' (register)' : ''}</option>)}
+    </select>
+  );
+}
+
+/* ---------- monthly compliance reports for this record ---------- */
+function ReportHistory({ recordKey }) {
+  const [rows] = useRemote('/api/compliance-reports?key=' + encodeURIComponent(recordKey), 0);
+  if (!rows) return <div className="muted" style={{ fontSize: 12 }}>Loading…</div>;
+  if (!rows.length) return <div className="muted" style={{ fontSize: 12 }}>Not reported yet. Report it in the Compliance Reporting tab.</div>;
+  return <div style={{ fontSize: 12.5 }}>{rows.map((r) => (
+    <div key={r.id} className="audit-entry"><b>{periodLabel(r.period)}</b> — <Chip cls={OUTCOME_CLS[r.outcome]}>{OUTCOMES[r.outcome]}</Chip> <Chip cls={REVIEW_CLS[r.review?.status || 'pending']}>{REVIEW_TXT[r.review?.status || 'pending']}</Chip>
+      <div className="muted">{r.by}, {fmtDate(r.at.slice(0, 10))}{r.remark && ' · ' + r.remark}{r.review?.note && ' · Review: ' + r.review.note}</div></div>))}</div>;
+}

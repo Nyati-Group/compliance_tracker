@@ -1,13 +1,15 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useStore } from '../state/store.jsx';
 import { useSticky } from '../state/sticky.js';
-import { useUi, Chip, Badge, Empty } from '../ui/ui.jsx';
+import { useUi, Chip, Badge, Empty, ModalHead } from '../ui/ui.jsx';
 import { STATUS_DEFS, STATUS_LIST, statusDef } from '../lib/constants.js';
 import { fmtDate } from '../lib/format.js';
 import { categoryOf, ctxName, effectiveStageId, setupSteps, stageStats, stageStatusLabel } from '../lib/records.js';
 import RecordDrawer from '../components/RecordDrawer.jsx';
 import { openSetup } from './Setup.jsx';
 import { useIntel, useFolds, IntelLoading, Health, StageReadiness, DocHealth, Trend } from './Dashboard.jsx';
+import { StagePeopleModal } from '../components/People.jsx';
+import { RegisterItemModal } from '../components/RegisterItem.jsx';
 
 export const NoContext = () => <Empty>No company or project yet. Open the Projects tab to add one.</Empty>;
 
@@ -113,6 +115,10 @@ export default function Stages() {
                     </>}
                   {prereq && !isSetup && <> <Chip cls="hold" title="Proposed sequence, not yet legally validated">Usually after {prereq}</Chip></>}
                 </div>
+                {!isSetup && <div className="stage-admin">
+                  <button className="btn sm" type="button" onClick={() => ui.openModal(<StagePeopleModal stage={g.stage} />)}>People on this stage ({(S.assignments || []).filter((a) => a.target === 'stage' && a.stage_id === sid).length})</button>
+                  {S.can('manage_register') && <button className="btn sm" type="button" onClick={() => ui.openModal(<AddToStageModal stage={g.stage} />)}>Add a compliance to this stage</button>}
+                </div>}
               </div>
               {isSetup ? (
                 <div className="stage-note">
@@ -144,6 +150,34 @@ export default function Stages() {
       {project && categoryOf(project) !== 'epc' && Object.values(S.buildings).every((b) => b.project_id !== S.ctx.projectId) &&
         <div className="stage-note card" style={{ marginTop: 12 }}>No buildings are added to this project yet, so building-level requirements (lift licence, occupancy certificate, fire NOC, plinth checking…) are not listed. Add buildings in the project set-up.</div>}
       {S.ctx.projectId && <div className="stage-note" style={{ marginTop: 6 }}>Company-wide obligations (tax, labour, corporate, data protection) are tracked once for the company, not per project. Switch the selector to “Company-wide” to see them.</div>}
+    </>
+  );
+}
+
+/** Admin: bring any compliance into this stage (from another stage), or create a new one here. */
+function AddToStageModal({ stage }) {
+  const S = useStore();
+  const ui = useUi();
+  const [q, setQ] = useState('');
+  const term = q.trim().toLowerCase();
+  const list = S.items.filter((i) => effectiveStageId(S, i) !== stage.id && (!term || [i.compliance_id, i.brief_description, i.department, i.regulation].join(' ').toLowerCase().includes(term))).slice(0, 60);
+  const move = async (it) => {
+    try { await S.putDoc('stage_overrides', it.compliance_id, { stage_id: stage.id }); ui.toast(`${it.compliance_id} moved to ${stage.name}.`); } catch (e) { ui.toast(e.message); }
+  };
+  const stageName = (id) => (S.stages.find((s) => s.id === id) || { name: 'Not in a stage' }).name;
+  return (
+    <>
+      <ModalHead kicker="Add to stage" title={stage.name} sub="Move a compliance from another stage into this one, or create a new compliance here. A move applies to every company and project." />
+      <div className="modal-body">
+        <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}><input style={{ flex: 1 }} placeholder="Search ID, description, department, law…" value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
+          <button className="btn primary" type="button" onClick={() => ui.openModal(<RegisterItemModal stageId={stage.id} />)}>Create a new compliance here</button></div>
+        {list.map((it) => (
+          <div key={it.compliance_id} className="person-line"><div className="pl-main"><span className="mono">{it.compliance_id}</span> {it.brief_description}<div className="fact-sub">{it.department} · now in {stageName(effectiveStageId(S, it))}</div></div>
+            <button className="btn sm" type="button" onClick={() => move(it)}>Move here</button></div>
+        ))}
+        {!list.length && <div className="muted">Nothing matches.</div>}
+        {list.length === 60 && <div className="fact-sub">Showing the first 60; search to narrow the list.</div>}
+      </div>
     </>
   );
 }

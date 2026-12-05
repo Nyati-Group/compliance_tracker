@@ -18,6 +18,6 @@ export default defineConfig({
   build: {
     outDir: path.join(here, 'dist'),
     emptyOutDir: true,
-    rollupOptions: { input: { index: path.join(here, 'index.html'), login: path.join(here, 'login.html') } }
+    rollupOptions: { input: { index: path.join(here, 'index.html'), login: path.join(here, 'login.html'), external: path.join(here, 'external.html') } }
   }
 });

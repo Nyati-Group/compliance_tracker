@@ -3,6 +3,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { readDecisions, decisionsChanged, readReasons } from './decisions.mjs';
+import { refreshRegister } from './register.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appDir = path.join(here, '..', 'shared');
@@ -12,7 +13,7 @@ const mapById = (docs) => Object.fromEntries(docs.map(({ _id, ...rest }) => [Str
 
 /** Everything the engine needs, read fresh from the master files and MongoDB. */
 export async function loadWorld(db) {
-  const items = JSON.parse(fs.readFileSync(path.join(appDir, 'items.json'), 'utf8'));
+  const items = (await refreshRegister(db)).slice();   // the master register with an Admin's changes
   const cat = JSON.parse(fs.readFileSync(path.join(appDir, 'applicability.json'), 'utf8'));
   const profiles = JSON.parse(fs.readFileSync(path.join(appDir, 'profiles.json'), 'utf8'));
   const [companies, projects, phases, buildings, decisions] = await Promise.all([

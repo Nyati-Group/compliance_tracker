@@ -12,7 +12,9 @@ import { NoContext } from './Stages.jsx';
 import { openSetup } from './Setup.jsx';
 
 // Roles that see the AI project health and risk analysis (the server enforces the same list).
-export const AI_ROLES = ['admin', 'head', 'approver'];
+// The AI project health and risk analysis is in the Reports tab, for Admins and Approvers. The recommended actions stay here.
+export const AI_ROLES = ['admin', 'approver'];
+const ACTION_ROLES = ['admin', 'head', 'approver'];
 const LvlChip = ({ l }) => <Chip cls={LEVEL_CLS[l]}>{LEVEL_TXT[l] || l}</Chip>;
 const PrioChip = ({ p }) => <Chip cls={PRIO_CLS[p]}>{PRIO_TXT[p] || p}</Chip>;
 const isLive = (r) => LIVE_REC.includes(r.status);
@@ -170,21 +172,14 @@ export default function Dashboard() {
 }
 
 function Intel({ I, reload, open, fold }) {
-  const ui = useUi();
   const S = useStore();
-  const seesAi = AI_ROLES.includes(S.me.role);   // not shown to Compliance Owners
   const h = I.data.health;
-  const riskKey = (cid) => { const r = h.included.find((x) => x.cid === cid); return r ? r.key : cid; };
   return (
     <>
       <ProjectInfo h={h} />
       <HealthTiles h={h} />
-      {seesAi && <>
-        <AiCard I={I} reload={reload} open={open} riskKey={riskKey} />
-        <div className="intel-actions"><button className="btn" type="button" onClick={() => ui.openModal(<ReportModal I={I} />)}>Generate AI Project Health Report</button></div>
-        <Risks h={h} recs={I.recs} open={open} fold={fold} />
-        <Actions recs={I.recs} reload={reload} open={open} fold={fold} />
-      </>}
+      {AI_ROLES.includes(S.me.role) && <div className="banner muted" style={{ margin: '0 0 14px' }}>The AI project health and compliance risk analysis is in the <a href="#/reports" onClick={(e) => { e.preventDefault(); S.setView('reports'); }}>Reports</a> tab.</div>}
+      {ACTION_ROLES.includes(S.me.role) && <Actions recs={I.recs} reload={reload} open={open} fold={fold} />}
     </>
   );
 }

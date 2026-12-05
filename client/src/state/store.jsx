@@ -33,7 +33,7 @@ const SLOW = new Set(['documents']);
 const FAST = Object.keys(COLLECTIONS).filter((n) => !SLOW.has(n));
 const SLOW_EVERY = 4;    // × 30 s = every 2 minutes
 const EMPTY = Object.fromEntries(Object.values(COLLECTIONS).map(([field]) => [field, {}]));
-const VIEWS = ['dashboard', 'stages', 'calendar', 'register', 'documents', 'vault', 'regulatory', 'projects', 'dq', 'users', 'settings'];
+const VIEWS = ['dashboard', 'stages', 'calendar', 'register', 'reporting', 'reports', 'documents', 'vault', 'regulatory', 'projects', 'dq', 'users', 'settings'];
 
 /** The register itself (read-only files shipped with the app). */
 export async function loadStatic() {
@@ -86,7 +86,18 @@ export function StoreProvider({ me, roles, capLabels, statics, children }) {
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', onShow); };
   }, [reload]);
 
-  const D = useMemo(() => ({ ...statics, ...cols }), [statics, cols]);
+  // The master register can change while the app is open (an Admin adds, edits or removes a compliance).
+  const [register, setRegister] = useState(null);
+  const reloadItems = useCallback(async () => {
+    const items = await api('GET', '/data/items.json');
+    setRegister({ items, itemById: Object.fromEntries(items.map((i) => [i.compliance_id, i])) });
+  }, []);
+  // People assigned to compliances and stages (users and outside people).
+  const [assignments, setAssignments] = useState([]);
+  const loadAssignments = useCallback(async () => { try { setAssignments(await api('GET', '/api/assignments')); } catch { /* keep the last list */ } }, []);
+  useEffect(() => { loadAssignments(); const t = setInterval(() => { if (!document.hidden) loadAssignments(); }, 120000); return () => clearInterval(t); }, [loadAssignments]);
+
+  const D = useMemo(() => ({ ...statics, ...(register || {}), ...cols }), [statics, register, cols]);
 
   /* ---------- what is being viewed ---------- */
   const [ctx, setCtxState] = useState({ companyId: null, projectId: null });
@@ -169,7 +180,7 @@ export function StoreProvider({ me, roles, capLabels, statics, children }) {
     ...D, loaded, reload, me, roles, capLabels, can,
     ctx, setCtx, setCtxState, dashPortfolio, setDashPortfolio, inst, instByKey,
     view, setView, notes, setNotes, loadNotes, ru, setRu, loadRegulatory, ensureRuOptions, markRuRead,
-    saveTracking, putDoc, regenerate, D
+    saveTracking, putDoc, regenerate, D, reloadItems, assignments, loadAssignments
   };
   return <StoreCtx.Provider value={value}>{children}</StoreCtx.Provider>;
 }
