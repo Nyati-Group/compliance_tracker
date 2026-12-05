@@ -528,16 +528,16 @@ export async function checkSource(db, deps, source, { user = null, deadline = nu
     const list = await politeFetch(source.url, { ...opts, accept: 'text/html,application/xhtml+xml,application/xml,application/rss+xml' });
     const all = extractCandidates(list.buffer, list.type, list.finalUrl, source);
     stat.found = all.length;
-    // Only the newest 5 per source are looked at (listing order is newest first; dated items are ordered by date when the page gives dates).
-    const latest = Math.max(1, Number(process.env.REGULATORY_LATEST_PER_SOURCE) || 5);
-    const cands = all.map((c, i) => ({ c, i })).sort((a, b) => (a.c.date && b.c.date && a.c.date !== b.c.date ? (a.c.date < b.c.date ? 1 : -1) : a.i - b.i)).map((x) => x.c).slice(0, latest);
+    // Dated items are ordered newest first; undated ones keep the page's order.
+    const cands = all.map((c, i) => ({ c, i })).sort((a, b) => (a.c.date && b.c.date && a.c.date !== b.c.date ? (a.c.date < b.c.date ? 1 : -1) : a.i - b.i)).map((x) => x.c);
     const seen = new Set(source.seen || []);
     const known = new Set((await db.collection('regulatory_updates').find({ url_key: { $in: cands.map((c) => c.key) } }, { projection: { url_key: 1 } }).toArray()).map((d) => d.url_key));
-    // First check of a source reads its newest 5; later checks read only what is new among the newest 5.
+    // Every link not read before is new, wherever it sits on the page: many official pages do not list newest first
+    // (MPCB keeps old fixed items at the top), so looking only at the first few links missed new circulars.
     let todo = cands.filter((c) => !seen.has(c.key) && !known.has(c.key));
     // First look at a source: take only the newest few; remember the rest as already seen so the archive is not flooded in.
     const first = !source.last_success && !seen.size && !known.size;
-    const take = first ? MAX_NEW_PER_SOURCE : 40;
+    const take = first ? Math.max(1, Number(process.env.REGULATORY_LATEST_PER_SOURCE) || 5) : 40;
     const skipped = todo.slice(take);
     todo = todo.slice(0, take);
     if (first && skipped.length) await col.updateOne({ _id: source._id }, { $addToSet: { seen: { $each: skipped.map((c) => c.key).slice(0, 2000) } } });
