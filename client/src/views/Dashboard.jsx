@@ -178,7 +178,6 @@ function Intel({ I, reload, open, fold }) {
     <>
       <ProjectInfo h={h} />
       <HealthTiles h={h} />
-      {AI_ROLES.includes(S.me.role) && <div className="banner muted" style={{ margin: '0 0 14px' }}>The AI project health and compliance risk analysis is in the <a href="#/reports" onClick={(e) => { e.preventDefault(); S.setView('reports'); }}>Reports</a> tab.</div>}
       {ACTION_ROLES.includes(S.me.role) && <Actions recs={I.recs} reload={reload} open={open} fold={fold} />}
     </>
   );
@@ -323,6 +322,105 @@ export function Health({ d }) {
   );
 }
 
+/* ---------- charts for the AI health analysis (all numbers come from the project's own records) ---------- */
+const RISK_COL = { critical: 'var(--bad)', high: '#d9622b', medium: 'var(--warn)', low: 'var(--teal)', pending: 'var(--neutral)' };
+const STAGE_COL = { 'Completed': 'var(--ok)', 'In Progress': 'var(--accent)', 'Ready': 'var(--teal)', 'Ready with Attention': 'var(--warn)', 'Blocked': 'var(--bad)', 'Not Started': 'var(--neutral)' };
+const pctTxt = (n, t) => (t ? Math.round((n / t) * 100) + '%' : '—');
+
+function Donut({ parts, total, center, sub }) {
+  const r = 46, c = 2 * Math.PI * r, gap = total > 0 && parts.filter((p) => p.n).length > 1 ? 2 : 0;
+  let off = 0;
+  return (
+    <svg viewBox="0 0 120 120" className="viz-donut" role="img" aria-label={parts.map((p) => `${p.label} ${p.n}`).join(', ')}>
+      <circle cx="60" cy="60" r={r} fill="none" stroke="var(--surface-3)" strokeWidth="14" />
+      {total > 0 && parts.map((p) => {
+        if (!p.n) return null;
+        const len = Math.max(0, (p.n / total) * c - gap), el = (
+          <circle key={p.label} cx="60" cy="60" r={r} fill="none" stroke={p.color} strokeWidth="14" strokeDasharray={`${len.toFixed(2)} ${c.toFixed(2)}`} strokeDashoffset={(-off).toFixed(2)} transform="rotate(-90 60 60)"><title>{`${p.label}: ${p.n} (${pctTxt(p.n, total)})`}</title></circle>);
+        off += (p.n / total) * c; return el;
+      })}
+      <text x="60" y="58" textAnchor="middle" className="g-num" style={{ fontSize: 22 }}>{center}</text><text x="60" y="76" textAnchor="middle" className="g-sub">{sub}</text>
+    </svg>
+  );
+}
+const Legend = ({ parts, total }) => <div className="viz-leg">{parts.map((p) => <span key={p.label} title={`${p.label}: ${p.n}${total ? ' (' + pctTxt(p.n, total) + ')' : ''}`}><i className="sw" style={{ background: p.color }} />{p.label} <b>{p.n}</b></span>)}</div>;
+function HBar({ label, n, max, color, value, title, current }) {
+  const w = max > 0 ? Math.max(n > 0 ? 3 : 0, (n / max) * 100) : 0;
+  return (
+    <div className={'vbar' + (current ? ' current' : '')} title={title || `${label}: ${value ?? n}`}>
+      <span className="vbar-l">{label}</span>
+      <span className="vbar-track"><span className="vbar-fill" style={{ width: w + '%', background: color }} /></span>
+      <span className="vbar-v">{value ?? n}</span>
+    </div>
+  );
+}
+function Stacked({ parts, total }) {
+  return (
+    <div className="vstack" role="img" aria-label={parts.map((p) => `${p.label} ${p.n}`).join(', ')}>
+      {total > 0 ? parts.filter((p) => p.n).map((p) => <span key={p.label} style={{ flexGrow: p.n, background: p.color }} title={`${p.label}: ${p.n} (${pctTxt(p.n, total)})`} />) : <span style={{ flexGrow: 1, background: 'var(--surface-3)' }} />}
+    </div>
+  );
+}
+
+export function AiVisuals({ d }) {
+  const h = d.health, c = h.counts, ch = d.change, col = BAND_COLOR[h.category] || 'var(--text)';
+  const status = [
+    { label: 'Completed', n: c.completed, color: 'var(--ok)' },
+    { label: 'Pending', n: c.pending, color: 'var(--accent)' },
+    { label: 'Overdue', n: c.overdue, color: 'var(--bad)' },
+  ];
+  const risks = ['critical', 'high', 'medium', 'low', 'pending'].map((k) => ({ k, label: LEVEL_TXT[k], n: k === 'pending' ? c.unclassifiedRisk : c[k] }));
+  const riskMax = Math.max(1, ...risks.map((r) => r.n));
+  const stages = (h.stages || []).filter((s) => s.mandatory > 0 && s.id !== 'UNMAPPED');
+  const dh = h.documents || {};
+  const docs = [
+    { label: 'Verified', n: dh.verified || 0, color: 'var(--ok)' },
+    { label: 'Awaiting verification', n: dh.pending || 0, color: 'var(--warn)' },
+    { label: 'Not uploaded', n: dh.missing || 0, color: 'var(--neutral)' },
+    { label: 'Rejected', n: dh.rejected || 0, color: 'var(--bad)' },
+    { label: 'Expired', n: dh.expired || 0, color: '#d9622b' },
+  ];
+  const b = h.buckets || {};
+  const dl = [['Late', 'Overdue', b.overdue || 0, 'var(--bad)'], ...DEADLINE_BUCKETS.map(([k, l]) => [parseInt(l, 10) + 'd', 'Due within ' + l, b[k] || 0, 'var(--warn)'])];
+  const dlMax = Math.max(1, ...dl.map((x) => x[2]));
+  return (
+    <div className="viz-grid">
+      <div className="viz-card viz-score">
+        <div className="viz-t">Health score</div>
+        <div className="viz-score-row"><Gauge score={h.score} cat={h.category} />
+          <div><div className="h-cat" style={{ color: col, fontSize: 20 }}>{h.category}</div>
+            <div className="viz-delta">{ch == null ? <span className="muted">No earlier score yet</span> : <><b style={{ color: ch > 0 ? 'var(--ok)' : ch < 0 ? 'var(--bad)' : 'var(--text-muted)' }}>{ch > 0 ? '▲ +' : ch < 0 ? '▼ ' : '● '}{ch}</b> <span className="muted">since {fmtDate(d.previous.date)}</span></>}</div>
+            <div className="muted" style={{ fontSize: 12 }}>{c.applicable} applicable records</div></div></div>
+      </div>
+      <div className="viz-card">
+        <div className="viz-t">Where the obligations stand</div>
+        <div className="viz-score-row"><Donut parts={status} total={c.applicable} center={pctTxt(c.completed, c.applicable)} sub="completed" />
+          <div style={{ flex: 1 }}><Legend parts={status} total={c.applicable} />{c.blocked > 0 && <div className="muted" style={{ fontSize: 12, marginTop: 6 }}>{c.blocked} of the open ones are blocked by an earlier record.</div>}</div></div>
+      </div>
+      <div className="viz-card">
+        <div className="viz-t">Risks by level</div>
+        {risks.map((r) => <HBar key={r.k} label={r.label} n={r.n} max={riskMax} color={RISK_COL[r.k]} />)}
+      </div>
+      <div className="viz-card wide">
+        <div className="viz-t">Stage readiness <span className="muted" style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 500 }}>· mandatory records completed</span></div>
+        {stages.length ? stages.map((s) => <HBar key={s.id} current={h.currentStage && h.currentStage.id === s.id} label={s.name.replace(/^Stage (\d+) – /, 'S$1 · ')} n={s.readinessPct || 0} max={100} color={STAGE_COL[s.status] || 'var(--neutral)'}
+          value={`${s.readinessPct ?? 0}%`} title={`${s.name}: ${s.completed} of ${s.mandatory} mandatory done · ${s.status}${s.overdue ? ` · ${s.overdue} overdue` : ''}`} />) : <div className="muted" style={{ fontSize: 12.5 }}>No stage has mandatory records yet.</div>}
+        <Legend parts={Object.entries(STAGE_COL).filter(([k]) => stages.some((s) => s.status === k)).map(([k, v]) => ({ label: k, n: stages.filter((s) => s.status === k).length, color: v }))} />
+      </div>
+      <div className="viz-card">
+        <div className="viz-t">Upcoming deadlines <span className="muted" style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 500 }}>· open records, days from today</span></div>
+        <div className="vcols">{dl.map(([l, full, n, color]) => <div className="vcol" key={l} title={`${full}: ${n}`}><b>{n}</b><i style={{ height: Math.max(n ? 6 : 2, (n / dlMax) * 100) + '%', background: n ? color : 'var(--surface-3)' }} /><span>{l}</span></div>)}</div>
+      </div>
+      <div className="viz-card full">
+        <div className="viz-t">Required documents <span className="muted" style={{ textTransform: 'none', letterSpacing: 0, fontWeight: 500 }}>· {dh.required || 0} in all</span></div>
+        <Stacked parts={docs} total={dh.required || 0} /><Legend parts={docs} total={dh.required || 0} />
+      </div>
+    </div>
+  );
+}
+
+const AI_STATUS_CLS = (t) => (/block|critical|overdue|not ready|risk/i.test(t) ? 'bad' : /attention|delay|pending|partial/i.test(t) ? 'warn' : /complete|ready|on track|good/i.test(t) ? 'ok' : '');
+
 export function AiCard({ I, reload, open, riskKey }) {
   const S = useStore();
   const [analyzing, setAnalyzing] = useState(false);
@@ -351,14 +449,17 @@ export function AiCard({ I, reload, open, riskKey }) {
       </div>
       {msg && <div className={'banner ' + msg.cls} style={{ margin: '8px 0' }}>{msg.text}</div>}
       {last && last.status !== 'ok' && !msg && <div className="banner muted" style={{ margin: '8px 0' }}>{last.error || 'The last AI analysis did not complete.'} The score and recommendations below come from your records and are still current.</div>}
+      <AiVisuals d={d} />
       {res ? <>
-        <div className="ai-sec"><div className="ai-l">Summary</div><p>{res.projectSummary}</p></div>
-        {res.healthExplanation && <div className="ai-sec"><div className="ai-l">Why this score</div><p>{res.healthExplanation}</p></div>}
-        {(res.criticalRisks.length > 0 || res.highRisks.length > 0) && <div className="ai-sec"><div className="ai-l">Main risks (AI view, checked against the data)</div><ul>
-          {[...res.criticalRisks.map((x) => ['Critical', x]), ...res.highRisks.map((x) => ['High', x])].map(([l, x], i) => <li key={i}><b>{l}:</b> {x.complianceId && <><ActionLink className="mono" onClick={() => open(riskKey(x.complianceId))}>{x.complianceId}</ActionLink> — </>}{x.title}{x.reason && '. ' + x.reason}</li>)}</ul></div>}
-        {res.stageReadiness.length > 0 && <div className="ai-sec"><div className="ai-l">Stage comments</div><ul>{res.stageReadiness.map((x, i) => <li key={i}><b>{x.stage || ''}</b>{x.status && ' — ' + x.status}{x.comment && ': ' + x.comment}</li>)}</ul></div>}
-        {res.dataLimitations.length > 0 && <div className="ai-sec"><div className="ai-l">Data limitations</div><ul>{res.dataLimitations.map((x, i) => <li key={i}>{x}</li>)}</ul></div>}
-        <div className="fact-sub">Written by {a.latest.model || 'the AI'} from this project's records only. Treat it as guidance: legal validation is still required.</div>
+        <div className="ai-callout"><div className="ai-l">Summary</div><p>{res.projectSummary}</p>
+          {res.healthExplanation && <><div className="ai-l" style={{ marginTop: 8 }}>Why this score</div><p>{res.healthExplanation}</p></>}</div>
+        {(res.criticalRisks.length > 0 || res.highRisks.length > 0) && <div className="ai-sec"><div className="ai-l">Main risks</div><div className="ai-risks">
+          {[...res.criticalRisks.map((x) => ['critical', x]), ...res.highRisks.map((x) => ['high', x])].map(([l, x], i) => (
+            <div key={i} className="ai-risk" style={{ '--c': RISK_COL[l] }}><span className="lvl-badge">{LEVEL_TXT[l]}</span>
+              <div>{x.complianceId && <><ActionLink className="mono" onClick={() => open(riskKey(x.complianceId))}>{x.complianceId}</ActionLink> · </>}<b>{x.title}</b>{x.reason && <div className="muted" style={{ fontSize: 12.5, marginTop: 2 }}>{x.reason}</div>}</div></div>))}</div></div>}
+        {res.stageReadiness.length > 0 && <div className="ai-sec"><div className="ai-l">Stage by stage</div><div className="ai-stages">{res.stageReadiness.map((x, i) => (
+          <div key={i} className="ai-stage"><div className="ai-stage-h"><b>{x.stage || ''}</b>{x.status && <Chip cls={AI_STATUS_CLS(x.status)}>{x.status}</Chip>}</div>{x.comment && <div>{x.comment}</div>}</div>))}</div></div>}
+        {res.dataLimitations.length > 0 && <details className="fold more" style={{ marginTop: 10 }}><summary><span>What the data does not show ({res.dataLimitations.length})</span></summary><ul className="fold-body" style={{ fontSize: 12.5 }}>{res.dataLimitations.map((x, i) => <li key={i}>{x}</li>)}</ul></details>}
       </> : (
         <div className="ai-sec"><div className="ai-l">Automatic summary <Chip>from your records, no AI run yet</Chip></div>
           <dl className="glance">{autoSummary(d, I.recs).map(([l, v]) => <div key={l}><dt>{l}</dt><dd>{v}</dd></div>)}</dl>

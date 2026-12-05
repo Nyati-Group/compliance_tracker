@@ -83,7 +83,7 @@ function robotsAllow(rules, p) {
 /** Plain reason for a network failure (fetch hides it in e.cause), e.g. a site that silently drops foreign traffic. */
 export function netReason(e) {
   const code = e?.cause?.code || e?.code || e?.name || '';
-  if (/CONNECT_TIMEOUT|ETIMEDOUT/i.test(code)) return 'the server could not connect to the site — it may block traffic from outside India';
+  if (/CONNECT_TIMEOUT|ETIMEDOUT/i.test(code)) return 'the site did not accept a connection from our server — some government sites block cloud servers, so add its new circulars with “Add official document” if this keeps happening';
   if (/TimeoutError|AbortError/i.test(code)) return 'the site did not answer in time';
   if (/ENOTFOUND|EAI_AGAIN/i.test(code)) return 'the site address could not be resolved';
   if (/ECONNREFUSED|ECONNRESET|UND_ERR_SOCKET/i.test(code)) return 'the site closed the connection';
